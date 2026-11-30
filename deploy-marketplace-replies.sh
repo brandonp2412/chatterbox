@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-target="brandon@nox"
-ssh "$target" 'mkdir -p "$HOME/scripts/messaging" "$HOME/.config/systemd/user"'
-rsync -a --chmod=F755 "$repo/messaging/marketplace-replies.py" "$target:~/scripts/messaging/"
-ssh "$target" 'systemctl --user disable --now chatterbox.service >/dev/null 2>&1 || :; systemctl --user disable --now marketplace-replies.service >/dev/null 2>&1 || :'
-
-rsync -a --chmod=F644 "$repo/systemd/nox/marketplace-replies.service" "$target:~/.config/systemd/user/"
-ssh "$target" 'systemctl --user daemon-reload'
-
-printf '%s\n' 'Marketplace handler deployed. Restart the system matrix-nio-mcp.service to load it (never start the old standalone unit).'
+# Use Glass's configured glass-admin SSH identity, not brandon@nox.
+target=nox
+if [[ $# != 0 ]]; then
+    printf 'Usage: %s\n' "$0" >&2
+    exit 2
+fi
+ssh -o BatchMode=yes "$target" 'sudo -n -l /usr/bin/systemctl restart matrix-nio-mcp.service >/dev/null && sudo -n -u brandon -H true'
+stage=$(ssh -o BatchMode=yes "$target" 'mktemp -d /tmp/chatterbox-deploy.XXXXXXXX')
+trap 'ssh -o BatchMode=yes "$target" "sudo -n /usr/bin/rm -rf -- $stage" >/dev/null 2>&1 || true' EXIT
+rsync -a --exclude=__pycache__ "$repo/marketplace-replies.py" "$repo/tests" "$target:$stage/"
+ssh -o BatchMode=yes "$target" "sudo -n /usr/bin/chown -R brandon:brandon $stage"
+ssh -o BatchMode=yes "$target" "bash -s -- $stage" < "$repo/deploy-remote.sh"

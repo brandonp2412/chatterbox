@@ -40,11 +40,21 @@ class MarketplaceRepliesTests(unittest.TestCase):
             self.assertFalse(module.recent_inbound(Fake(), 1_000_006, 1_000_010))
             self.assertFalse(module.recent_inbound(Fake(), 1_000_000, 1_200_010))
 
-    def test_rules_order_reply_once(self):
-        rules = [{"pattern": "(?i)avail", "reply": "yes"}, {"pattern": "(?i)price", "reply": "firm"}]
-        self.assertEqual(module.choose_reply("available price?", rules, set())[0], 0)
-        self.assertEqual(module.choose_reply("available price?", rules, {rules[0]["pattern"]})[0], 1)
-        self.assertIsNone(module.choose_reply("available", rules, {rules[0]["pattern"]}))
+    def test_contextual_choices_and_listing_price(self):
+        cfg = {"listing_prices_nzd": {"SSD": 75}}
+        self.assertEqual(module.listing_price(cfg, "Ivana · SSD"), 75)
+        self.assertIsNone(module.listing_price(cfg, "Ivana · Other"))
+        options = module.reply_candidates(75)
+        self.assertEqual(options["decline_offer"], "Thanks for the offer! I'm sticking with $75 for now.")
+        self.assertNotIn("$50", options["decline_offer"])
+        self.assertNotIn("$", module.reply_candidates(None)["decline_offer"])
+        request = module.glide_request("Ivana · SSD", [], "Ivana offered you NZ$50", options)
+        self.assertEqual(request["state"]["latest_buyer_message"], "Ivana offered you NZ$50")
+        for key, confidence, expected in [("decline_offer", .9, ("decline_offer", options["decline_offer"])),
+                                          ("no_reply", .99, None), ("decline_offer", .2, None),
+                                          ("invalid", .99, None)]:
+            self.assertEqual(module.selected_reply({"answers": {"reply": {"choice": key,
+                             "confidence": confidence}}}, options, .55), expected)
 
     def test_atomic_private_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -56,8 +66,7 @@ class MarketplaceRepliesTests(unittest.TestCase):
     def test_fail_closed_config(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
-            path.write_text(json.dumps({"marketplace_space_id": self.space, "rules": [],
-                                        "send_enabled": False, "self_senders": []}))
+            path.write_text(json.dumps({"marketplace_space_id": self.space, "send_enabled": False, "self_senders": []}))
             with self.assertRaises(ValueError):
                 module.load_config(path)
 
@@ -79,17 +88,17 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
             rooms={self.room: types.SimpleNamespace(encrypted=True)},
             room_send=AsyncMock(),
         )
-        self.bot.state = {"manual_rooms": [], "rules_fired": {}, "last_reply_ms": {},
+        self.bot.state = {"manual_rooms": [], "last_reply_ms": {},
                           "attempts": {}, "seen": [], "bot_echoes": {}}
         self.bot._seen = set()
         self.bot.self_senders = {"@self:example.org"}
-        self.bot.cfg = {"rules": [{"pattern": "(?i)available", "reply": "Yes"}],
-                        "reply_once": True, "reply_cooldown_seconds": 300,
+        self.bot.cfg = {"reply_once": True, "reply_cooldown_seconds": 300,
                         "reply_delay_seconds": 0, "send_enabled": True}
         self.bot.started_ms = 1_000_000
         self.bot.persist = Mock()
         self.bot.refresh_rooms = AsyncMock()
         self.bot.is_latest_inbound = AsyncMock(return_value=True)
+        self.bot.adjudicate = AsyncMock(return_value=("availability", "Yes"))
 
     def evt(self, *, stamp=1_000_005, sender="@facebook_123:example.org"):
         return types.SimpleNamespace(event_id="$fresh", server_timestamp=stamp,
@@ -134,6 +143,26 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
         await self.dispatch(self.evt(sender="@instagram_123:example.org"))
         self.bot.client.room_send.assert_not_awaited()
 
+    async def test_glide_declines_offer_with_listing_price_once(self):
+        from unittest.mock import MagicMock
+        event = self.evt()
+        event.body = "Ivana offered you NZ$50"
+        reply = module.reply_candidates(75)["decline_offer"]
+        self.bot.adjudicate.return_value = ("decline_offer", reply)
+        response = MagicMock()
+        response.event_id = "$bot-reply"
+        self.bot.client.room_send.return_value = response
+        with patch.object(module, "RoomSendResponse", type(response)):
+            await self.dispatch(event)
+            await self.dispatch(event)
+        self.bot.client.room_send.assert_awaited_once()
+        self.assertEqual(self.bot.client.room_send.call_args.kwargs["content"]["body"], reply)
+
+    async def test_glide_no_reply_never_sends(self):
+        self.bot.adjudicate.return_value = None
+        await self.dispatch(self.evt())
+        self.bot.client.room_send.assert_not_awaited()
+
     async def test_successful_send_is_deduplicated(self):
         from unittest.mock import MagicMock
         response = MagicMock()
@@ -175,18 +204,48 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
         self.handler.bot.detect_manual_history.assert_awaited_once_with({self.room.room_id})
 
     async def test_delayed_encrypted_event_recovered(self):
+        from unittest.mock import AsyncMock
         class Encrypted:
             event_id = "$enc"
             server_timestamp = 1_000_005
             sender = "@facebook_123:example.org"
         event = self.evt("$enc")
         self.handler.decrypt.side_effect = [None, event]
-        from unittest.mock import AsyncMock
+        self.handler.request_missing_key = AsyncMock()
         with patch.object(module, "RoomMessageText", type(event)), patch.object(module, "MegolmEvent", Encrypted), patch.object(module.time, "time", return_value=1_000.010), patch.object(module.asyncio, "sleep", AsyncMock()):
             self.handler.offer(self.room, Encrypted())
             await module.asyncio.gather(*list(self.handler.tasks.values()))
         self.assertEqual(self.handler.decrypt.await_count, 2)
+        self.handler.request_missing_key.assert_awaited_once()
         self.handler.bot.handle_event.assert_awaited_once_with(self.room.room_id, event)
+
+    async def test_sync_new_join_schedules_recovery(self):
+        from unittest.mock import AsyncMock
+        class Member:
+            state_key = "@self:example.org"
+            membership = "join"
+            server_timestamp = 1_000_005
+        self.handler.bot.user_id = Member.state_key
+        self.handler.bot.client = types.SimpleNamespace(rooms={self.room.room_id:self.room})
+        self.handler.join_recovery_tasks = set()
+        self.handler.recover_new_join = AsyncMock()
+        info = types.SimpleNamespace(state=[Member()], timeline=types.SimpleNamespace(events=[]))
+        response = types.SimpleNamespace(rooms=types.SimpleNamespace(join={self.room.room_id:info}))
+        with patch.object(module, "RoomMemberEvent", Member), patch.object(module.time, "time", return_value=1_000.010):
+            await self.handler.on_sync(response)
+            await module.asyncio.gather(*list(self.handler.join_recovery_tasks))
+        self.handler.recover_new_join.assert_awaited_once_with(self.room)
+
+    async def test_new_join_recovers_only_fresh_events(self):
+        from unittest.mock import AsyncMock, Mock
+        fresh, stale = self.evt("$fresh"), self.evt("$stale", 999_999)
+        class Response:
+            chunk = [fresh, stale]
+        self.handler.bot.client = types.SimpleNamespace(room_messages=AsyncMock(return_value=Response()))
+        with patch.object(module, "RoomMessagesResponse", Response), patch.object(module, "RoomMessageText", type(fresh)), patch.object(module.time, "time", return_value=1_000.010):
+            await self.handler.recover_new_join(self.room)
+            await module.asyncio.gather(*list(self.handler.tasks.values()))
+        self.handler.bot.handle_event.assert_awaited_once_with(self.room.room_id, fresh)
 
     async def test_non_marketplace_never_replies(self):
         self.handler.verify.return_value = False
@@ -196,12 +255,9 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
             await module.asyncio.gather(*list(self.handler.tasks.values()))
         self.handler.bot.handle_event.assert_not_awaited()
 
-class NumericOfferTests(unittest.IsolatedAsyncioTestCase):
-    async def test_numeric_offer_and_exact_prompt(self):
+class BridgePromptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_bridge_prompt(self):
         from unittest.mock import AsyncMock
-        self.assertTrue(module.re.fullmatch(module.NUMERIC_OFFER_PATTERN, "40"))
-        self.assertTrue(module.re.fullmatch(module.NUMERIC_OFFER_PATTERN, "$40 NZD"))
-        self.assertFalse(module.re.fullmatch(module.NUMERIC_OFFER_PATTERN, "40 minutes away"))
         bot = object.__new__(module.Bot)
         bot.self_senders = {"@self:x"}
         latest = {"type": "m.room.encrypted", "event_id": "$prompt",
@@ -213,10 +269,22 @@ class NumericOfferTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self, event_id, body):
                 self.event_id, self.body = event_id, body
         class Response:
-            chunk = [Text("$prompt", "Send a quick response"), Text("$offer", "40")]
+            chunk = [Text("$prompt", "Send a quick response"), Text("$offer", "20$ ?")]
         bot.client = types.SimpleNamespace(room_messages=AsyncMock(return_value=Response()))
         with patch.object(module, "RoomMessagesResponse", Response), patch.object(module, "RoomMessageText", Text):
             self.assertTrue(await bot.is_latest_inbound("!room:x", "$offer"))
+            Response.chunk[1].body = "hello! is this listing still up?"
+            self.assertTrue(await bot.is_latest_inbound("!room:x", "$offer"))
+            Response.chunk[0].body = "Message sent"
+            self.assertTrue(await bot.is_latest_inbound("!room:x", "$offer"))
+            extra = dict(latest, event_id="$quick", origin_server_ts=10004)
+            bot.api.messages.return_value = {"chunk": [latest, extra, previous]}
+            Response.chunk.insert(1, Text("$quick", "Send a quick response"))
+            self.assertTrue(await bot.is_latest_inbound("!room:x", "$offer"))
+            Response.chunk[0].body = "Your rating was submitted"
+            self.assertFalse(await bot.is_latest_inbound("!room:x", "$offer"))
+            Response.chunk.pop(1)
+            bot.api.messages.return_value = {"chunk": [latest, previous]}
             Response.chunk[0].body = "Actually, no thanks"
             self.assertFalse(await bot.is_latest_inbound("!room:x", "$offer"))
             Response.chunk[0].body = "Send a quick response"
