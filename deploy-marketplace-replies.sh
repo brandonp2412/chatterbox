@@ -13,3 +13,8 @@ trap 'ssh -o BatchMode=yes "$target" "sudo -n /usr/bin/rm -rf -- $stage" >/dev/n
 rsync -a --exclude=__pycache__ "$repo/marketplace-replies.py" "$repo/tests" "$target:$stage/"
 ssh -o BatchMode=yes "$target" "sudo -n /usr/bin/chown -R brandon:brandon $stage"
 ssh -o BatchMode=yes "$target" "bash -s -- $stage" < "$repo/deploy-remote.sh"
+
+# Retire the old Glass-only timer; listing synchronization runs on Nox.
+systemctl --user disable --now chatterbox-listings.timer 2>/dev/null || true
+rm -f "$HOME/.config/systemd/user/chatterbox-listings.service" "$HOME/.config/systemd/user/chatterbox-listings.timer"
+systemctl --user daemon-reload
