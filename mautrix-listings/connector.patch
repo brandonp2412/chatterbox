@@ -1,0 +1,12 @@
+diff --git a/pkg/connector/connector.go b/pkg/connector/connector.go
+index d3c1fc8..f62f060 100644
+--- a/pkg/connector/connector.go
++++ b/pkg/connector/connector.go
+@@ -57,6 +57,7 @@ func (m *MetaConnector) Start(ctx context.Context) error {
+ 		return bridgev2.DBUpgradeError{Err: err, Section: "meta"}
+ 	}
+ 	go m.mediaEditCacheExpireLoop(m.Bridge.BackgroundCtx)
++	go m.marketplaceListingLoop(m.Bridge.BackgroundCtx)
+ 	return nil
+ }
+ 

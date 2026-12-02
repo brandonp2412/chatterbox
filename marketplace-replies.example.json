@@ -5,10 +5,8 @@
     "@facebook_123456789:example.org"
   ],
   "reply_once": true,
-  "reply_cooldown_seconds": 300,
   "refresh_interval_seconds": 300,
   "reply_delay_seconds": 3,
-  "listing_prices_nzd": {},
   "glide_min_confidence": 0.55,
   "glide_timeout_seconds": 75
 }

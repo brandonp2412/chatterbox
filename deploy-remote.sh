@@ -11,7 +11,7 @@ state="$owner_home/.local/state/marketplace-replies"
 # Serialize deployments without starting a second Matrix client.
 owner mkdir -p "$state"
 exec 9>"$HOME/.chatterbox-deploy.lock"
-flock -n 9 || { echo 'Another Chatterbox deployment is running.' >&2; exit 1; }
+flock -w 30 9 || { echo 'Another Chatterbox deployment is running.' >&2; exit 1; }
 sudo -n -l /usr/bin/systemctl restart matrix-nio-mcp.service >/dev/null
 if owner test -e "$state/one-shot-reply.json"; then
     echo 'Pending one-shot reply; refusing to restart.' >&2
@@ -29,12 +29,13 @@ module.load_config(Path(sys.argv[2]))
 PYTHON
 owner test -S "/run/user/$(id -u brandon)/glide-decision/worker.sock"
 owner test -f "$handler"
+owner test -r /var/lib/chatterbox-listings/listings.json
 backup=$(owner mktemp "$state/handler-backup.XXXXXXXX")
 owner cp -p -- "$handler" "$backup"
 previous=$(systemctl show "$service" -p InvocationID --value)
 ready() {
     local invocation
-    for ((i=0; i<30; i++)); do
+    for ((i=0; i<180; i++)); do
         invocation=$(systemctl show "$service" -p InvocationID --value)
         if [[ -n "$invocation" && "$invocation" != "$1" ]] &&
            systemctl is-active --quiet "$service" &&
@@ -50,6 +51,8 @@ ready() {
 owner install -m 0755 "$stage/marketplace-replies.py" "$handler.new"
 owner mv -f -- "$handler.new" "$handler"
 if sudo -n /usr/bin/systemctl restart matrix-nio-mcp.service && ready "$previous"; then
+    owner mkdir -p "$owner_home/.local/bin"
+    owner /usr/bin/python -c 'import pathlib,os; p=pathlib.Path.home()/".local/bin/chatterbox"; t=p.with_name(".chatterbox.new"); t.write_text("#!/bin/sh\nexec /home/brandon/matrix-nio-mcp/.venv/bin/python /home/brandon/chatterbox/marketplace-replies.py \"$@\"\n"); t.chmod(0o755); os.replace(t,p)'
     owner sha256sum "$handler"
     printf 'Chatterbox deployed and activated. Backup: %s\n' "$backup"
 else
@@ -62,3 +65,10 @@ else
     fi
     exit 1
 fi
+
+
+# Retire the obsolete browser refresh on Nox.
+user_systemctl() { owner env XDG_RUNTIME_DIR="/run/user/$(id -u brandon)" systemctl --user "$@"; }
+user_systemctl disable --now chatterbox-listings.timer 2>/dev/null || true
+owner rm -f "$owner_home/.config/systemd/user/chatterbox-listings.service" "$owner_home/.config/systemd/user/chatterbox-listings.timer" "$owner_home/chatterbox/sync-listings.cjs"
+user_systemctl daemon-reload
