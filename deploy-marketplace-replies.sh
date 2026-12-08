@@ -7,10 +7,10 @@ if [[ $# != 0 ]]; then
     printf 'Usage: %s\n' "$0" >&2
     exit 2
 fi
-ssh -o BatchMode=yes "$target" 'sudo -n -l /usr/bin/systemctl restart matrix-nio-mcp.service >/dev/null && sudo -n -u brandon -H true'
+ssh -o BatchMode=yes "$target" 'sudo -n -l /usr/bin/systemctl restart chatterbox.service >/dev/null && sudo -n -u brandon -H true'
 stage=$(ssh -o BatchMode=yes "$target" 'mktemp -d /tmp/chatterbox-deploy.XXXXXXXX')
 trap 'ssh -o BatchMode=yes "$target" "sudo -n /usr/bin/rm -rf -- $stage" >/dev/null 2>&1 || true' EXIT
-rsync -a --exclude=__pycache__ "$repo/marketplace-replies.py" "$repo/tests" "$target:$stage/"
+rsync -a --exclude=__pycache__ "$repo/marketplace-replies.py" "$repo/matrix_support.py" "$repo/tests" "$target:$stage/"
 ssh -o BatchMode=yes "$target" "sudo -n /usr/bin/chown -R brandon:brandon $stage"
 ssh -o BatchMode=yes "$target" "bash -s -- $stage" < "$repo/deploy-remote.sh"
 

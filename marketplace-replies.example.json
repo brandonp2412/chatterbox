@@ -8,5 +8,7 @@
   "refresh_interval_seconds": 300,
   "reply_delay_seconds": 3,
   "glide_min_confidence": 0.55,
-  "glide_timeout_seconds": 75
+  "glide_timeout_seconds": 1800,
+  "handover_room_id": "",
+  "handover_min_confidence": 0.75
 }

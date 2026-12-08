@@ -1,7 +1,0 @@
-[Unit]
-Description=Retired Marketplace standalone client (use system matrix-nio-mcp.service)
-RefuseManualStart=yes
-
-[Service]
-Type=oneshot
-ExecStart=/usr/bin/false

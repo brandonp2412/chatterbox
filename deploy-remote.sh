@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 stage="$1"
-service=matrix-nio-mcp.service
+service=chatterbox.service
 owner_home=/home/brandon
 owner() { sudo -n -u brandon -H "$@"; }
 handler="$owner_home/chatterbox/marketplace-replies.py"
-python="$owner_home/matrix-nio-mcp/.venv/bin/python"
+python="$owner_home/chatterbox/.venv/bin/python"
 config="$owner_home/.config/marketplace-replies/config.json"
 state="$owner_home/.local/state/marketplace-replies"
-# Serialize deployments without starting a second Matrix client.
+# Serialize deployments; only one process may use the Chatterbox key store.
 owner mkdir -p "$state"
 exec 9>"$HOME/.chatterbox-deploy.lock"
 flock -w 30 9 || { echo 'Another Chatterbox deployment is running.' >&2; exit 1; }
-sudo -n -l /usr/bin/systemctl restart matrix-nio-mcp.service >/dev/null
+sudo -n -l /usr/bin/systemctl restart chatterbox.service >/dev/null
 if owner test -e "$state/one-shot-reply.json"; then
     echo 'Pending one-shot reply; refusing to restart.' >&2
     exit 1
@@ -29,9 +29,11 @@ module.load_config(Path(sys.argv[2]))
 PYTHON
 owner test -S "/run/user/$(id -u brandon)/glide-decision/worker.sock"
 owner test -f "$handler"
+support="$owner_home/chatterbox/matrix_support.py"
 owner test -r /var/lib/chatterbox-listings/listings.json
 backup=$(owner mktemp "$state/handler-backup.XXXXXXXX")
 owner cp -p -- "$handler" "$backup"
+owner cp -p -- "$support" "$backup.support"
 previous=$(systemctl show "$service" -p InvocationID --value)
 ready() {
     local invocation
@@ -48,20 +50,22 @@ ready() {
     done
     return 1
 }
+owner install -m 0644 "$stage/matrix_support.py" "$support"
 owner install -m 0755 "$stage/marketplace-replies.py" "$handler.new"
 owner mv -f -- "$handler.new" "$handler"
-if sudo -n /usr/bin/systemctl restart matrix-nio-mcp.service && ready "$previous"; then
+if sudo -n /usr/bin/systemctl restart chatterbox.service && ready "$previous"; then
     owner mkdir -p "$owner_home/.local/bin"
-    owner /usr/bin/python -c 'import pathlib,os; p=pathlib.Path.home()/".local/bin/chatterbox"; t=p.with_name(".chatterbox.new"); t.write_text("#!/bin/sh\nexec /home/brandon/matrix-nio-mcp/.venv/bin/python /home/brandon/chatterbox/marketplace-replies.py \"$@\"\n"); t.chmod(0o755); os.replace(t,p)'
+    owner /usr/bin/python -c 'import pathlib,os; p=pathlib.Path.home()/".local/bin/chatterbox"; t=p.with_name(".chatterbox.new"); t.write_text("#!/bin/sh\nexec /home/brandon/chatterbox/.venv/bin/python /home/brandon/chatterbox/marketplace-replies.py \"$@\"\n"); t.chmod(0o755); os.replace(t,p)'
     owner sha256sum "$handler"
     printf 'Chatterbox deployed and activated. Backup: %s\n' "$backup"
 else
     echo 'Activation failed; restoring previous handler.' >&2
     failed=$(systemctl show "$service" -p InvocationID --value)
+    owner cp -p -- "$backup.support" "$support"
     owner cp -p -- "$backup" "$handler.new"
     owner mv -f -- "$handler.new" "$handler"
-    if ! sudo -n /usr/bin/systemctl restart matrix-nio-mcp.service || ! ready "$failed"; then
-        echo 'Rollback readiness failed; inspect matrix-nio-mcp.service.' >&2
+    if ! sudo -n /usr/bin/systemctl restart chatterbox.service || ! ready "$failed"; then
+        echo 'Rollback readiness failed; inspect chatterbox.service.' >&2
     fi
     exit 1
 fi
