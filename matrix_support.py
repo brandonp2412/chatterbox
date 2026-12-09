@@ -4,6 +4,7 @@ import base64
 import binascii
 import functools
 import json
+from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -11,13 +12,15 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 RECOVERY_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 
-def signed_by(value: dict, user: str, key_id: str, public_key: str) -> bool:
+def signed_by(value: dict[str, Any], user: str, key_id: str, public_key: str) -> bool:
     signature = value.get("signatures", {}).get(user, {}).get(key_id)
     if not isinstance(signature, str):
         return False
     payload = json.dumps(
         {key: item for key, item in value.items() if key not in ("signatures", "unsigned")},
-        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
     ).encode()
     try:
         public = base64.b64decode(public_key + "=" * (-len(public_key) % 4), validate=True)
@@ -28,7 +31,7 @@ def signed_by(value: dict, user: str, key_id: str, public_key: str) -> bool:
     return True
 
 
-def own_device_is_cross_signed(response: dict, *, user: str, device, pinned_master: str) -> bool:
+def own_device_is_cross_signed(response: dict[str, Any], *, user: str, device, pinned_master: str) -> bool:
     """True only if the pinned master key vouches for this exact device."""
     if not pinned_master or getattr(device, "user_id", None) != user or getattr(device, "deleted", True):
         return False
@@ -56,8 +59,9 @@ def own_device_is_cross_signed(response: dict, *, user: str, device, pinned_mast
         return False
     if keys.get(f"curve25519:{device_id}") != getattr(device, "curve25519", None):
         return False
-    return (signed_by(published, user, f"ed25519:{device_id}", device.ed25519)
-            and signed_by(published, user, signer_id, signer_public))
+    return signed_by(published, user, f"ed25519:{device_id}", device.ed25519) and signed_by(
+        published, user, signer_id, signer_public
+    )
 
 
 def decode_recovery_key(value: str) -> bytes:
@@ -70,15 +74,19 @@ def decode_recovery_key(value: str) -> bytes:
     return data[2:34]
 
 
-def decrypt_backup_record(decryptor, data: dict, room_id: str, session_id: str) -> dict:
+def decrypt_backup_record(decryptor, data: dict[str, Any], room_id: str, session_id: str) -> dict[str, Any]:
     import vodozemac
 
     encrypted = data["session_data"]
-    message = vodozemac.Message.from_base64(
-        encrypted["ciphertext"], encrypted["mac"], encrypted["ephemeral"])
+    message = vodozemac.Message.from_base64(encrypted["ciphertext"], encrypted["mac"], encrypted["ephemeral"])
     payload = json.loads(decryptor.decrypt(message))
-    required = ("algorithm", "session_key", "sender_key", "sender_claimed_keys",
-                "forwarding_curve25519_key_chain")
+    required = (
+        "algorithm",
+        "session_key",
+        "sender_key",
+        "sender_claimed_keys",
+        "forwarding_curve25519_key_chain",
+    )
     if not all(key in payload for key in required):
         raise ValueError("Missing exported Megolm session fields")
     if payload["algorithm"] != "m.megolm.v1.aes-sha2":

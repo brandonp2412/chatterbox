@@ -7,7 +7,7 @@ import types
 import unittest
 import unittest.mock
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "marketplace-replies.py"
@@ -17,13 +17,14 @@ module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 
+
 class MarketplaceRepliesTests(unittest.TestCase):
     def setUp(self):
         self.space = "!marketplace:example.org"
         self.room = "!room:example.org"
-        self.meta = [
+        self.meta: list[dict[str, Any]] = [
             {"type": "m.space.parent", "state_key": self.space},
-            {"type": "m.bridge", "content": {"protocol": {"id": "facebookgo"}, "channel": {"id": "123456789"}}}
+            {"type": "m.bridge", "content": {"protocol": {"id": "facebookgo"}, "channel": {"id": "123456789"}}},
         ]
 
     def test_authoritative_marketplace_only(self):
@@ -32,21 +33,28 @@ class MarketplaceRepliesTests(unittest.TestCase):
         self.assertFalse(f(self.space, self.meta, set(), self.room))
         self.assertFalse(f(self.space, self.meta[1:], {self.room}, self.room))
         self.assertFalse(f(self.space, self.meta[:1], {self.room}, self.room))
-        bad = [{"type": "m.space.parent", "state_key": self.space},
-               {"type": "m.bridge", "content": {"protocol": {"id": "instagramgo"}, "channel": {"id": "123"}}}]
+        bad = [
+            {"type": "m.space.parent", "state_key": self.space},
+            {"type": "m.bridge", "content": {"protocol": {"id": "instagramgo"}, "channel": {"id": "123"}}},
+        ]
         self.assertFalse(f(self.space, bad, {self.room}, self.room))
-
 
     def test_bridge_listing_name_ignores_mutable_room_name(self):
         self.meta[1]["content"]["channel"]["displayname"] = "Buyer · SSD"
         self.meta.append({"type": "m.room.name", "content": {"name": "Renamed"}})
         self.assertEqual(module.bridge_listing_name(self.meta), "Buyer · SSD")
-        self.meta.append({"type": "m.bridge", "content": {"protocol": {"id": "facebookgo"}, "channel": {"id": "2", "displayname": "Buyer · Other"}}})
+        self.meta.append(
+            {
+                "type": "m.bridge",
+                "content": {"protocol": {"id": "facebookgo"}, "channel": {"id": "2", "displayname": "Buyer · Other"}},
+            }
+        )
         self.assertEqual(module.bridge_listing_name(self.meta), "")
 
     def test_only_new_events_eligible(self):
         class Fake:
             server_timestamp = 1_000_005
+
         with patch.object(module, "RoomMessageText", Fake):
             self.assertTrue(module.recent_inbound(Fake(), 1_000_000, 1_000_010))
             self.assertFalse(module.recent_inbound(Fake(), 1_000_006, 1_000_010))
@@ -55,6 +63,7 @@ class MarketplaceRepliesTests(unittest.TestCase):
     def test_slow_inference_completion_does_not_widen_live_admission(self):
         class Fake:
             server_timestamp = 1_000_005
+
         with patch.object(module, "RoomMessageText", Fake):
             event = Fake()
             finished = event.server_timestamp + 472_000
@@ -80,7 +89,17 @@ class MarketplaceRepliesTests(unittest.TestCase):
     def test_contextual_choices_and_listing_price(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "listings.json"
-            path.write_text(json.dumps({"fetched_at": 1000, "listings": {"SSD": {"price_nzd": 75, "available": True}, "Sold": {"price_nzd": 5, "available": False}}}))
+            path.write_text(
+                json.dumps(
+                    {
+                        "fetched_at": 1000,
+                        "listings": {
+                            "SSD": {"price_nzd": 75, "available": True},
+                            "Sold": {"price_nzd": 5, "available": False},
+                        },
+                    }
+                )
+            )
             self.assertEqual(module.listing_info("Ivana · SSD", path=path, now=1100), (75, True))
             self.assertEqual(module.listing_info("Ivana · Other", path=path, now=1100), (None, None))
             self.assertEqual(module.listing_info("Ivana · SSD", path=path, now=9000), (None, None))
@@ -93,11 +112,16 @@ class MarketplaceRepliesTests(unittest.TestCase):
         self.assertEqual(module.reply_candidates(None, None), {"no_reply": ""})
         request = module.glide_request("Ivana · SSD", [], "Ivana offered you NZ$50", options)
         self.assertEqual(request["state"]["latest_buyer_message"], "Ivana offered you NZ$50")
-        for key, confidence, expected in [("decline_offer", .9, ("decline_offer", options["decline_offer"])),
-                                          ("no_reply", .99, None), ("decline_offer", .2, None),
-                                          ("invalid", .99, None)]:
-            self.assertEqual(module.selected_reply({"answers": {"reply": {"choice": key,
-                             "confidence": confidence}}}, options, .55), expected)
+        for key, confidence, expected in [
+            ("decline_offer", 0.9, ("decline_offer", options["decline_offer"])),
+            ("no_reply", 0.99, None),
+            ("decline_offer", 0.2, None),
+            ("invalid", 0.99, None),
+        ]:
+            self.assertEqual(
+                module.selected_reply({"answers": {"reply": {"choice": key, "confidence": confidence}}}, options, 0.55),
+                expected,
+            )
 
     def test_pickup_and_reply_text_come_from_config(self):
         self.assertNotIn("pickup", module.reply_candidates(75))
@@ -119,8 +143,12 @@ class MarketplaceRepliesTests(unittest.TestCase):
         base = {"marketplace_space_id": "!a:b", "send_enabled": False, "self_senders": ["@x:b"]}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
-            for extra in ({"replies": {"bogus": "x"}}, {"replies": {"hold": "{nope}"}},
-                          {"replies": {"no_reply": "x"}}, {"pickup_location": 5}):
+            for extra in (
+                {"replies": {"bogus": "x"}},
+                {"replies": {"hold": "{nope}"}},
+                {"replies": {"no_reply": "x"}},
+                {"pickup_location": 5},
+            ):
                 path.write_text(json.dumps(dict(base, **extra)))
                 with self.assertRaises((ValueError, TypeError, KeyError)):
                     module.load_config(path)
@@ -144,15 +172,22 @@ class MarketplaceRepliesTests(unittest.TestCase):
         self.assertIn("$50", module.handover_message("!r:s", "$e", "Item", 50, "ok"))
 
     def test_handover_decision_is_independent(self):
-        request = module.glide_request("Buyer · SSD", [], "Can I collect tomorrow?",
-                                       module.reply_candidates(75), price=75)
+        request = module.glide_request(
+            "Buyer · SSD", [], "Can I collect tomorrow?", module.reply_candidates(75), price=75
+        )
         self.assertEqual(request["state"]["verified_price_nzd"], 75)
         self.assertEqual(set(request["questions"]), {"reply", "handover"})
-        for choice, confidence, expected in [("notify", .9, True), ("quiet", .99, False),
-                                              ("notify", .5, False), ("notify", True, False)]:
-            self.assertEqual(module.selected_handover({"answers": {"handover": {
-                "choice": choice, "confidence": confidence}}}, .75), expected)
-        self.assertFalse(module.selected_handover({}, .75))
+        for choice, confidence, expected in [
+            ("notify", 0.9, True),
+            ("quiet", 0.99, False),
+            ("notify", 0.5, False),
+            ("notify", True, False),
+        ]:
+            self.assertEqual(
+                module.selected_handover({"answers": {"handover": {"choice": choice, "confidence": confidence}}}, 0.75),
+                expected,
+            )
+        self.assertFalse(module.selected_handover({}, 0.75))
 
     def test_atomic_private_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -172,6 +207,7 @@ class MarketplaceRepliesTests(unittest.TestCase):
 class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         from unittest.mock import AsyncMock, Mock
+
         self.room = "!marketplace:example.org"
         self.bot = object.__new__(module.Bot)
         self.bot.allowed_rooms = {self.room}
@@ -180,12 +216,15 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
             rooms={self.room: types.SimpleNamespace(encrypted=True)},
             room_send=AsyncMock(),
         )
-        self.bot.state = {"manual_rooms": [], "last_reply_ms": {},
-                          "attempts": {}, "seen": [], "bot_echoes": {}}
+        self.bot.state = {"manual_rooms": [], "last_reply_ms": {}, "attempts": {}, "seen": [], "bot_echoes": {}}
         self.bot._seen = set()
         self.bot.self_senders = {"@self:example.org"}
-        self.bot.cfg = {"reply_once": True, "reply_cooldown_seconds": 300,
-                        "reply_delay_seconds": 0, "send_enabled": True}
+        self.bot.cfg = {
+            "reply_once": True,
+            "reply_cooldown_seconds": 300,
+            "reply_delay_seconds": 0,
+            "send_enabled": True,
+        }
         self.bot.started_ms = 1_000_000
         self.bot.persist = Mock()
         self.bot.refresh_rooms = AsyncMock()
@@ -193,14 +232,16 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
         self.bot.adjudicate = AsyncMock(return_value=("availability", "Yes"))
 
     def evt(self, *, stamp=1_000_005, sender="@facebook_123:example.org"):
-        return types.SimpleNamespace(event_id="$fresh", server_timestamp=stamp,
-                                     sender=sender, body="Is this available?", source={})
+        return types.SimpleNamespace(
+            event_id="$fresh", server_timestamp=stamp, sender=sender, body="Is this available?", source={}
+        )
 
     async def dispatch(self, event):
-        with patch.object(module, "RoomMessageText", type(event)), patch.object(module.time, "time", return_value=1_000.010):
+        with (
+            patch.object(module, "RoomMessageText", type(event)),
+            patch.object(module.time, "time", return_value=1_000.010),
+        ):
             await self.bot.handle_event(self.room, event)
-
-
 
     async def test_handover_pings_in_buyer_chat_only_once(self):
         self.bot.cfg["handover_room_id"] = "!alerts:example.org"
@@ -208,8 +249,10 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
         self.bot.api = None
         self.bot.bridge_listing_names = {self.room: "Buyer · SSD"}
         self.bot.adjudicate.return_value = ("handover", "")
-        with patch.object(module, "send_buyer_ready_ping", return_value="$ping") as ping, \
-                patch.object(module, "send_handover_notification") as fallback:
+        with (
+            patch.object(module, "send_buyer_ready_ping", return_value="$ping") as ping,
+            patch.object(module, "send_handover_notification") as fallback,
+        ):
             await self.dispatch(self.evt())
             await self.dispatch(self.evt())
             ping.assert_called_once()
@@ -237,8 +280,10 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
         self.bot.user_id = "@self:example.org"
         self.bot.api = None
         self.bot.bridge_listing_names = {self.room: "Buyer · SSD"}
-        with patch.object(module, "send_buyer_ready_ping", side_effect=OSError()), \
-                patch.object(module, "send_handover_notification", side_effect=[OSError(), "$alert"]) as send:
+        with (
+            patch.object(module, "send_buyer_ready_ping", side_effect=OSError()),
+            patch.object(module, "send_handover_notification", side_effect=[OSError(), "$alert"]) as send,
+        ):
             with self.assertRaises(OSError):
                 await self.bot.queue_handover(self.room, self.evt())
             await self.bot.deliver_handover(self.room)
@@ -257,6 +302,7 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
         async def adjudicate(room, event):
             self.bot.listing_for_room = lambda room: (5, False)
             return "availability", "Yes"
+
         self.bot.adjudicate.side_effect = adjudicate
         await self.dispatch(self.evt())
         self.bot.client.room_send.assert_not_awaited()
@@ -282,6 +328,7 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_dry_run_never_mutates_state_or_sends(self):
         import copy
+
         event = self.evt()
         before = copy.deepcopy(self.bot.state)
         with patch.object(module, "RoomMessageText", type(event)):
@@ -308,6 +355,7 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_glide_declines_offer_with_listing_price_once(self):
         from unittest.mock import MagicMock
+
         event = self.evt()
         event.body = "Ivana offered you NZ$50"
         reply = module.reply_candidates(75)["decline_offer"]
@@ -328,6 +376,7 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_distinct_followup_is_not_blocked_by_old_cooldown(self):
         from unittest.mock import MagicMock
+
         self.bot.state["last_reply_ms"][self.room] = 1_000_000
         self.bot.adjudicate.return_value = ("decline_offer", "Thanks for the offer!")
         response = MagicMock()
@@ -339,6 +388,7 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_successful_send_is_deduplicated(self):
         from unittest.mock import MagicMock
+
         response = MagicMock()
         response.event_id = "$bot-reply"
         self.bot.client.room_send.return_value = response
@@ -348,6 +398,7 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(self.bot.state["attempts"].values()), ["sent"])
             await self.dispatch(self.evt())
             self.assertEqual(self.bot.client.room_send.await_count, 1)
+
 
 class BuyerReadyPingTests(unittest.TestCase):
     def test_unmutes_then_pings_without_a_bridgeable_message(self):
@@ -367,10 +418,13 @@ class BuyerReadyPingTests(unittest.TestCase):
             return request("", "bot", path, method, content)
 
         api = types.SimpleNamespace(homeserver="https://example.org", token="seller")
-        with patch.object(module, "matrix_request", request), \
-                patch.object(module, "notification_requester", return_value=bot):
-            self.assertEqual(module.send_buyer_ready_ping(
-                api, "!r:example.org", "@self:example.org", "$buyer", "txn", 75), "$ping")
+        with (
+            patch.object(module, "matrix_request", request),
+            patch.object(module, "notification_requester", return_value=bot),
+        ):
+            self.assertEqual(
+                module.send_buyer_ready_ping(api, "!r:example.org", "@self:example.org", "$buyer", "txn", 75), "$ping"
+            )
         sends = [c for c in calls if "/send/" in c[2]]
         self.assertEqual([c[0] for c in sends], ["bot"])
         self.assertEqual(sends[0][3]["msgtype"], "m.notice")
@@ -381,10 +435,18 @@ class BuyerReadyPingTests(unittest.TestCase):
 class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         from unittest.mock import AsyncMock, Mock
+
         self.handler = object.__new__(module.LiveReplies)
         self.handler.bot = types.SimpleNamespace(
-            started_ms=1_000_000, self_senders={"@self:example.org"}, _seen=set(), state={}, cfg={},
-            detect_manual_history=AsyncMock(), handle_event=AsyncMock(), listing_for_room=Mock(return_value=(75, True)))
+            started_ms=1_000_000,
+            self_senders={"@self:example.org"},
+            _seen=set(),
+            state={},
+            cfg={},
+            detect_manual_history=AsyncMock(),
+            handle_event=AsyncMock(),
+            listing_for_room=Mock(return_value=(75, True)),
+        )
         self.handler.tasks = {}
         self.handler.locks = {}
         self.handler.audited = set()
@@ -393,19 +455,20 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
         self.room = types.SimpleNamespace(room_id="!new:example.org", encrypted=True)
 
     def evt(self, event_id="$new", stamp=1_000_005):
-        return types.SimpleNamespace(event_id=event_id, server_timestamp=stamp,
-            sender="@facebook_123:example.org", body="Is this available?")
-
-
-
+        return types.SimpleNamespace(
+            event_id=event_id, server_timestamp=stamp, sender="@facebook_123:example.org", body="Is this available?"
+        )
 
     async def test_inactive_and_unknown_manual_requests_never_fetch_messages(self):
         from unittest.mock import AsyncMock
+
         self.handler.bot.api = types.SimpleNamespace(fetch=AsyncMock(), messages=AsyncMock())
         for available, status in [(False, "listing_inactive"), (None, "listing_unverified")]:
             self.handler.bot.listing_for_room.return_value = (5, available)
             for dry_run in (False, True):
-                self.assertEqual((await self.handler.manual_reply(self.room.room_id, "$old", dry_run=dry_run))["status"], status)
+                self.assertEqual(
+                    (await self.handler.manual_reply(self.room.room_id, "$old", dry_run=dry_run))["status"], status
+                )
         self.handler.bot.api.fetch.assert_not_awaited()
         self.handler.bot.api.messages.assert_not_awaited()
         self.handler.decrypt.assert_not_awaited()
@@ -422,6 +485,7 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_inactive_join_never_fetches_history(self):
         from unittest.mock import AsyncMock
+
         self.handler.bot.client = types.SimpleNamespace(room_messages=AsyncMock())
         self.handler.bot.listing_for_room.return_value = (5, False)
         await self.handler.recover_new_join(self.room)
@@ -429,14 +493,19 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_manual_reply_exact_old_event_uses_shared_handler(self):
         from unittest.mock import AsyncMock, Mock
+
         event = self.evt("$old", 100)
         self.handler.bot.state = {"attempts": {}}
         self.handler.bot.api = types.SimpleNamespace(
             room_path=Mock(return_value="event/path"),
-            fetch=AsyncMock(return_value={"type": "m.room.encrypted", "event_id": "$old", "sender": event.sender}))
+            fetch=AsyncMock(return_value={"type": "m.room.encrypted", "event_id": "$old", "sender": event.sender}),
+        )
         self.handler.decrypt.return_value = event
         self.handler.bot.handle_event.return_value = "$reply"
-        with patch.object(module, "RoomMessageText", type(event)), patch.object(module.MegolmEvent, "from_dict", return_value=object()):
+        with (
+            patch.object(module, "RoomMessageText", type(event)),
+            patch.object(module.MegolmEvent, "from_dict", return_value=object()),
+        ):
             result = await self.handler.manual_reply(self.room.room_id, "$old")
         self.assertEqual(result["status"], "sent")
         self.assertEqual(result["reply_event_id"], "$reply")
@@ -444,36 +513,51 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_manual_reply_explicit_choice_is_forwarded(self):
         from unittest.mock import AsyncMock, Mock
+
         event = self.evt("$old", 100)
         self.handler.bot.state = {"attempts": {}}
         self.handler.bot.api = types.SimpleNamespace(
             room_path=Mock(return_value="event/path"),
-            fetch=AsyncMock(return_value={"type": "m.room.encrypted", "event_id": "$old", "sender": event.sender}))
+            fetch=AsyncMock(return_value={"type": "m.room.encrypted", "event_id": "$old", "sender": event.sender}),
+        )
         self.handler.decrypt.return_value = event
         self.handler.bot.handle_event.return_value = "$reply"
-        with patch.object(module, "RoomMessageText", type(event)), patch.object(module.MegolmEvent, "from_dict", return_value=object()):
+        with (
+            patch.object(module, "RoomMessageText", type(event)),
+            patch.object(module.MegolmEvent, "from_dict", return_value=object()),
+        ):
             result = await self.handler.manual_reply(self.room.room_id, "$old", "decline_offer")
         self.assertEqual(result["status"], "sent")
-        self.handler.bot.handle_event.assert_awaited_once_with(self.room.room_id, event, replay=True, manual_choice="decline_offer")
+        self.handler.bot.handle_event.assert_awaited_once_with(
+            self.room.room_id, event, replay=True, manual_choice="decline_offer"
+        )
 
     async def test_manual_dry_run_does_not_audit_or_send(self):
         from unittest.mock import AsyncMock, Mock
+
         event = self.evt("$old", 100)
         self.handler.bot.state = {"attempts": {}}
         self.handler.bot.api = types.SimpleNamespace(
             room_path=Mock(return_value="event/path"),
-            fetch=AsyncMock(return_value={"type": "m.room.encrypted", "event_id": "$old", "sender": event.sender}))
+            fetch=AsyncMock(return_value={"type": "m.room.encrypted", "event_id": "$old", "sender": event.sender}),
+        )
         self.handler.decrypt.return_value = event
         self.handler.bot.handle_event.return_value = {"status": "would_reply", "body": "preview"}
-        with patch.object(module, "RoomMessageText", type(event)), patch.object(module.MegolmEvent, "from_dict", return_value=object()):
+        with (
+            patch.object(module, "RoomMessageText", type(event)),
+            patch.object(module.MegolmEvent, "from_dict", return_value=object()),
+        ):
             result = await self.handler.manual_reply(self.room.room_id, "$old", dry_run=True)
         self.assertEqual(result["body"], "preview")
         self.handler.bot.detect_manual_history.assert_not_awaited()
-        self.handler.bot.handle_event.assert_awaited_once_with(self.room.room_id, event, replay=True, manual_choice=None, dry_run=True)
+        self.handler.bot.handle_event.assert_awaited_once_with(
+            self.room.room_id, event, replay=True, manual_choice=None, dry_run=True
+        )
         self.assertEqual(self.handler.bot.state["attempts"], {})
 
     async def test_manual_reply_never_repeats_uncertain_attempt(self):
         import hashlib
+
         key = hashlib.sha256((self.room.room_id + "\0$old").encode()).hexdigest()[:32]
         self.handler.bot.state = {"attempts": {key: "started"}}
         result = await self.handler.manual_reply(self.room.room_id, "$old")
@@ -490,7 +574,10 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pending_recovery_admits_recent_pre_restart_event(self):
         event = self.evt("$missed", 999_999)
-        with patch.object(module, "RoomMessageText", type(event)), patch.object(module.time, "time", return_value=1_000.010):
+        with (
+            patch.object(module, "RoomMessageText", type(event)),
+            patch.object(module.time, "time", return_value=1_000.010),
+        ):
             self.handler.offer(self.room, event, recovery=True)
             self.handler.offer(self.room, event, recovery=True)
             await module.asyncio.gather(*list(self.handler.tasks.values()))
@@ -498,13 +585,18 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_pending_recovery_skips_seller_and_inactive_rooms(self):
         from unittest.mock import AsyncMock
+
         room = self.room.room_id
         self.handler.bot.allowed_rooms = {room}
         self.handler.bot.refresh_rooms = AsyncMock()
-        self.handler.bot.client = types.SimpleNamespace(rooms={room:self.room})
-        self.handler.bot.api = types.SimpleNamespace(messages=AsyncMock(return_value={"chunk":[
-            {"type":"m.room.encrypted","sender":"@self:example.org","origin_server_ts":1000005}
-        ]}))
+        self.handler.bot.client = types.SimpleNamespace(rooms={room: self.room})
+        self.handler.bot.api = types.SimpleNamespace(
+            messages=AsyncMock(
+                return_value={
+                    "chunk": [{"type": "m.room.encrypted", "sender": "@self:example.org", "origin_server_ts": 1000005}]
+                }
+            )
+        )
         with patch.object(module.time, "time", return_value=1_000.010):
             await self.handler.recover_pending()
             self.handler.decrypt.assert_not_awaited()
@@ -514,7 +606,10 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_live_only_and_dedup(self):
         event = self.evt()
-        with patch.object(module, "RoomMessageText", type(event)), patch.object(module.time, "time", return_value=1_000.010):
+        with (
+            patch.object(module, "RoomMessageText", type(event)),
+            patch.object(module.time, "time", return_value=1_000.010),
+        ):
             self.handler.offer(self.room, self.evt("$old", 999_999))
             self.handler.offer(self.room, event)
             self.handler.offer(self.room, event)
@@ -524,14 +619,21 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_delayed_encrypted_event_recovered(self):
         from unittest.mock import AsyncMock
+
         class Encrypted:
             event_id = "$enc"
             server_timestamp = 1_000_005
             sender = "@facebook_123:example.org"
+
         event = self.evt("$enc")
         self.handler.decrypt.side_effect = [None, event]
         self.handler.request_missing_key = AsyncMock()
-        with patch.object(module, "RoomMessageText", type(event)), patch.object(module, "MegolmEvent", Encrypted), patch.object(module.time, "time", return_value=1_000.010), patch.object(module.asyncio, "sleep", AsyncMock()):
+        with (
+            patch.object(module, "RoomMessageText", type(event)),
+            patch.object(module, "MegolmEvent", Encrypted),
+            patch.object(module.time, "time", return_value=1_000.010),
+            patch.object(module.asyncio, "sleep", AsyncMock()),
+        ):
             self.handler.offer(self.room, Encrypted())
             await module.asyncio.gather(*list(self.handler.tasks.values()))
         self.assertEqual(self.handler.decrypt.await_count, 2)
@@ -540,16 +642,18 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_sync_new_join_schedules_recovery(self):
         from unittest.mock import AsyncMock
+
         class Member:
             state_key = "@self:example.org"
             membership = "join"
             server_timestamp = 1_000_005
+
         self.handler.bot.user_id = Member.state_key
-        self.handler.bot.client = types.SimpleNamespace(rooms={self.room.room_id:self.room})
+        self.handler.bot.client = types.SimpleNamespace(rooms={self.room.room_id: self.room})
         self.handler.join_recovery_tasks = set()
         self.handler.recover_new_join = AsyncMock()
         info = types.SimpleNamespace(state=[Member()], timeline=types.SimpleNamespace(events=[]))
-        response = types.SimpleNamespace(rooms=types.SimpleNamespace(join={self.room.room_id:info}))
+        response = types.SimpleNamespace(rooms=types.SimpleNamespace(join={self.room.room_id: info}))
         with patch.object(module, "RoomMemberEvent", Member), patch.object(module.time, "time", return_value=1_000.010):
             await self.handler.on_sync(response)
             await module.asyncio.gather(*list(self.handler.join_recovery_tasks))
@@ -557,11 +661,18 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_new_join_recovers_only_fresh_events(self):
         from unittest.mock import AsyncMock
+
         fresh, stale = self.evt("$fresh"), self.evt("$stale", 999_999)
+
         class Response:
-            chunk: ClassVar[list] = [fresh, stale]
+            chunk: ClassVar[list[Any]] = [fresh, stale]
+
         self.handler.bot.client = types.SimpleNamespace(room_messages=AsyncMock(return_value=Response()))
-        with patch.object(module, "RoomMessagesResponse", Response), patch.object(module, "RoomMessageText", type(fresh)), patch.object(module.time, "time", return_value=1_000.010):
+        with (
+            patch.object(module, "RoomMessagesResponse", Response),
+            patch.object(module, "RoomMessageText", type(fresh)),
+            patch.object(module.time, "time", return_value=1_000.010),
+        ):
             await self.handler.recover_new_join(self.room)
             await module.asyncio.gather(*list(self.handler.tasks.values()))
         self.handler.bot.handle_event.assert_awaited_once_with(self.room.room_id, fresh)
@@ -569,26 +680,42 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
     async def test_non_marketplace_never_replies(self):
         self.handler.verify.return_value = False
         event = self.evt(stamp=1_000_005)
-        with patch.object(module, "RoomMessageText", type(event)), patch.object(module.time, "time", return_value=1_020.0):
+        with (
+            patch.object(module, "RoomMessageText", type(event)),
+            patch.object(module.time, "time", return_value=1_020.0),
+        ):
             self.handler.offer(self.room, event)
             await module.asyncio.gather(*list(self.handler.tasks.values()))
         self.handler.bot.handle_event.assert_not_awaited()
 
+
 class BridgePromptTests(unittest.IsolatedAsyncioTestCase):
     async def test_exact_bridge_prompt(self):
         from unittest.mock import AsyncMock
+
         bot = object.__new__(module.Bot)
         bot.self_senders = {"@self:x"}
-        latest = {"type": "m.room.encrypted", "event_id": "$prompt",
-                  "sender": "@facebook_buyer:x", "origin_server_ts": 10005}
-        previous = {"type": "m.room.encrypted", "event_id": "$offer",
-                    "sender": "@facebook_buyer:x", "origin_server_ts": 10000}
+        latest = {
+            "type": "m.room.encrypted",
+            "event_id": "$prompt",
+            "sender": "@facebook_buyer:x",
+            "origin_server_ts": 10005,
+        }
+        previous = {
+            "type": "m.room.encrypted",
+            "event_id": "$offer",
+            "sender": "@facebook_buyer:x",
+            "origin_server_ts": 10000,
+        }
         bot.api = types.SimpleNamespace(messages=AsyncMock(return_value={"chunk": [latest, previous]}))
+
         class Text:
             def __init__(self, event_id, body):
                 self.event_id, self.body = event_id, body
+
         class Response:
-            chunk: ClassVar[list] = [Text("$prompt", "Send a quick response"), Text("$offer", "20$ ?")]
+            chunk: ClassVar[list[Any]] = [Text("$prompt", "Send a quick response"), Text("$offer", "20$ ?")]
+
         bot.client = types.SimpleNamespace(room_messages=AsyncMock(return_value=Response()))
         with patch.object(module, "RoomMessagesResponse", Response), patch.object(module, "RoomMessageText", Text):
             self.assertTrue(await bot.is_latest_inbound("!room:x", "$offer"))
@@ -634,16 +761,24 @@ class StandaloneTests(unittest.IsolatedAsyncioTestCase):
         order = []
         client = unittest.mock.Mock(should_upload_keys=False, should_query_keys=False)
         client.sync = unittest.mock.AsyncMock(
-            side_effect=lambda **kw: order.append("initial-sync") or object.__new__(module.SyncResponse))
+            side_effect=lambda **kw: order.append("initial-sync") or object.__new__(module.SyncResponse)
+        )
         client.add_event_callback.side_effect = lambda *a: order.append("callbacks")
         client.sync_forever = unittest.mock.AsyncMock(side_effect=lambda **kw: order.append("live"))
         client.close = unittest.mock.AsyncMock()
         live = unittest.mock.Mock(close=unittest.mock.AsyncMock())
-        env = {"MATRIX_USER_ID": "@me:test", "MATRIX_HOMESERVER_URL": "http://test",
-               "MATRIX_DEVICE_ID": "D", "MATRIX_STORE_PATH": "/nonexistent", "MATRIX_ACCESS_TOKEN": "t"}
-        with unittest.mock.patch.object(module, "read_env", return_value=env), \
-                unittest.mock.patch.object(module, "AsyncClient", return_value=client), \
-                unittest.mock.patch.object(module, "LiveReplies", return_value=live):
+        env = {
+            "MATRIX_USER_ID": "@me:test",
+            "MATRIX_HOMESERVER_URL": "http://test",
+            "MATRIX_DEVICE_ID": "D",
+            "MATRIX_STORE_PATH": "/nonexistent",
+            "MATRIX_ACCESS_TOKEN": "t",
+        }
+        with (
+            unittest.mock.patch.object(module, "read_env", return_value=env),
+            unittest.mock.patch.object(module, "AsyncClient", return_value=client),
+            unittest.mock.patch.object(module, "LiveReplies", return_value=live),
+        ):
             await module.serve(Path("unused"))
         self.assertEqual(order, ["initial-sync", "callbacks", "live"])
         live.offer.assert_not_called()

@@ -16,7 +16,7 @@ Chatterbox doesn't talk to Facebook directly. You need these first:
 4. Listing snapshots. Build the patched bridge from [mautrix-listings](mautrix-listings/README.md).
 5. Local Glide inference. Chatterbox loads the client from `~/.local/share/glide-decision/local_decision.py`, and the deploy script checks for `/run/user/<uid>/glide-decision/worker.sock` for the service user. Run Glide as that user (for example as a systemd user service, with [`loginctl enable-linger`](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html) so it survives logout) and make sure the socket exists before deploying.
 6. A separate Matrix account for Chatterbox, with an access token and recovery key stored as the service credentials (`matrix.env` and `recovery-key`, see `systemd/chatterbox.service`). Join it to the Marketplace space. The handover room is optional and must be invite-only.
-7. Python 3. The deploy script builds a virtualenv from `requirements.txt`, which installs [matrix-nio](https://github.com/matrix-nio/matrix-nio) with E2E support.
+7. Python 3.12+ and [uv](https://docs.astral.sh/uv/). Dependencies live in `pyproject.toml` (locked in `uv.lock`) and include [matrix-nio](https://github.com/matrix-nio/matrix-nio) with E2E support. On the host, create the service virtualenv with `uv sync --no-dev` in the checkout; the deploy script expects `.venv/bin/python` there.
 
 ## Configuration
 
@@ -52,5 +52,9 @@ To send a reviewed manual reply, omit `--dry-run`. To target a specific event, a
 ## Tests
 
 ```sh
-python -m unittest tests/test_marketplace_replies.py
+uv sync
+uv run ruff format --check .
+uv run ruff check .
+uv run ty check
+uv run python -m unittest discover -s tests
 ```

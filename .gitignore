@@ -15,3 +15,6 @@ device.db-*
 
 __pycache__/
 .venv/
+
+.ruff_cache/
+.mypy_cache/

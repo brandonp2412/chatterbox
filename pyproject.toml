@@ -1,0 +1,34 @@
+[project]
+name = "chatterbox"
+version = "0.1.0"
+description = "Marketplace auto-replies over Matrix"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "matrix-nio[e2e]==0.26.0",
+    "vodozemac==0.10.0",
+    "cryptography==50.0.2",
+]
+
+[dependency-groups]
+dev = ["ruff", "ty"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["mautrix-listings"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "BLE", "S110", "S112", "TRY"]
+ignore = ["TRY003", "TRY300", "TRY301"]
+
+[tool.ty.src]
+exclude = ["mautrix-listings"]
+
+[tool.ty.rules]
+missing-type-argument = "error"
+unsound-return = "error"
+truthiness-test-of-none-union = "error"
+possibly-missing-import = "error"
