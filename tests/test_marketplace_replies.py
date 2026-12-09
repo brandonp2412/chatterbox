@@ -99,6 +99,28 @@ class MarketplaceRepliesTests(unittest.TestCase):
             self.assertEqual(module.selected_reply({"answers": {"reply": {"choice": key,
                              "confidence": confidence}}}, options, .55), expected)
 
+    def test_pickup_and_reply_text_come_from_config(self):
+        self.assertNotIn("pickup", module.reply_candidates(75))
+        self.assertNotIn("delivery", module.reply_candidates(75))
+        cfg = {"pickup_location": "Testville", "replies": {"hold": "Not holding, sorry. {listed}"}}
+        options = module.reply_candidates(75, True, cfg)
+        self.assertEqual(options["pickup"], "Pickup is in Testville.")
+        self.assertEqual(options["hold"], "Not holding, sorry. $75")
+        request = module.glide_request("Buyer · SSD", [], "Where?", options, pickup_location="Testville")
+        self.assertIn("pickup is in Testville", request["questions"]["reply"]["instructions"])
+        bare = module.glide_request("Buyer · SSD", [], "Where?", module.reply_candidates(75))
+        self.assertIn("pickup location is not stated", bare["questions"]["reply"]["instructions"])
+
+    def test_config_rejects_bad_reply_overrides(self):
+        base = {"marketplace_space_id": "!a:b", "send_enabled": False, "self_senders": ["@x:b"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            for extra in ({"replies": {"bogus": "x"}}, {"replies": {"hold": "{nope}"}},
+                          {"replies": {"no_reply": "x"}}, {"pickup_location": 5}):
+                path.write_text(json.dumps(dict(base, **extra)))
+                with self.assertRaises((ValueError, TypeError, KeyError)):
+                    module.load_config(path)
+
     def test_condition_reply_only_for_available_listings(self):
         options = module.reply_candidates(599)
         self.assertIn("good condition and everything works", options["condition"])

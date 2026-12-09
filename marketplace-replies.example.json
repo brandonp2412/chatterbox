@@ -10,5 +10,9 @@
   "glide_min_confidence": 0.55,
   "glide_timeout_seconds": 1800,
   "handover_room_id": "",
-  "handover_min_confidence": 0.75
+  "handover_min_confidence": 0.75,
+  "pickup_location": "Your suburb, near Your City",
+  "replies": {
+    "payment": "Cash on pickup works best for me."
+  }
 }

@@ -1,6 +1,31 @@
 # Chatterbox
 
-Chatterbox replies to Marketplace messages through the existing mautrix-meta Matrix bridge. It runs as `chatterbox.service` and uses its own Matrix device and key store. Do not run another process against that store.
+Automatically reply to facebook marketplace listings.
+Chatterbox handles the rigamarole of "is this available?" followed
+by many questions that are already answered by your listing
+description. Configured by default to stay on-point and hold
+the line with your specified pricing.
+
+## Prerequisites
+
+Chatterbox doesn't talk to Facebook directly. You need these first:
+
+1. Matrix homeserver. Install [Synapse](https://element-hq.github.io/synapse/latest/setup/installation.html) or [Conduit](https://conduit.rs/) behind a domain with TLS (more in the [server list](https://matrix.org/ecosystem/servers/)). Make a user for yourself and sign in with a client like [Element](https://element.io/download) so you can see the rooms.
+2. mautrix-meta, which bridges Messenger and Marketplace chats into Matrix. Follow the [setup docs](https://docs.mau.fi/bridges/go/meta/index.html) ([source](https://github.com/mautrix/meta)). Generate the config, [register the appservice](https://element-hq.github.io/synapse/latest/application_services.html) with your homeserver, run it as a service, and turn on encryption for the bridge.
+3. Facebook login. DM the bridge bot (`@metabot:your.server`), send `login` and follow the [authentication docs](https://docs.mau.fi/bridges/go/meta/authentication.html). Once it works, Marketplace chats show up in a Matrix space. You'll need that space's room ID and the bridged Facebook user ID (`@facebook_<id>:your.server`) for `config.json`.
+4. Listing snapshots. Build the patched bridge from [mautrix-listings](mautrix-listings/README.md).
+5. Local Glide inference. Chatterbox loads the client from `~/.local/share/glide-decision/local_decision.py`, and the deploy script checks for `/run/user/<uid>/glide-decision/worker.sock` for the service user. Run Glide as that user (for example as a systemd user service, with [`loginctl enable-linger`](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html) so it survives logout) and make sure the socket exists before deploying.
+6. A separate Matrix account for Chatterbox, with an access token and recovery key stored as the service credentials (`matrix.env` and `recovery-key`, see `systemd/chatterbox.service`). Join it to the Marketplace space. The handover room is optional and must be invite-only.
+7. Python 3. The deploy script builds a virtualenv from `requirements.txt`, which installs [matrix-nio](https://github.com/matrix-nio/matrix-nio) with E2E support.
+
+## Configuration
+
+Settings live in `~/.config/marketplace-replies/config.json` (see `marketplace-replies.example.json`). Secrets go in `matrix.env`, `recovery-key` and `runtime.env` in the same folder, or as systemd credentials when run as a service.
+
+Glide only chooses between fixed replies; it never writes text. The replies are built in code and you adjust them in the config:
+
+- `pickup_location`: the place named in pickup replies, for example `"Suburb, near City"`. If it's empty, the pickup, delivery and pickup-payment replies are not offered.
+- `replies`: optional overrides for individual replies, keyed by name (`greeting`, `decline_offer`, `price_question`, `payment`, `hold`, `acknowledge`, `condition`, `availability`, `pickup`, `pickup_payment`, `delivery`, `availability_pickup`). Templates can use `{price}`, `{listed}` and `{pickup}`.
 
 ## Setup and deployment
 
