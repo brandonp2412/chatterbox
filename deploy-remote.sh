@@ -2,8 +2,14 @@
 set -euo pipefail
 stage="$1"
 service=chatterbox.service
-owner_home=/home/brandon
-owner() { sudo -n -u brandon -H "$@"; }
+service_user="${2:-chatterbox}"
+if [[ ! "$service_user" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+    echo 'Invalid service account name.' >&2
+    exit 2
+fi
+owner_home=$(getent passwd "$service_user" | cut -d: -f6)
+if [[ -z "$owner_home" ]]; then echo "Unknown service account: $service_user" >&2; exit 1; fi
+owner() { sudo -n -u "$service_user" -H "$@"; }
 handler="$owner_home/chatterbox/marketplace-replies.py"
 python="$owner_home/chatterbox/.venv/bin/python"
 config="$owner_home/.config/marketplace-replies/config.json"
@@ -27,7 +33,7 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 module.load_config(Path(sys.argv[2]))
 PYTHON
-owner test -S "/run/user/$(id -u brandon)/glide-decision/worker.sock"
+owner test -S "/run/user/$(id -u "$service_user")/glide-decision/worker.sock"
 owner test -f "$handler"
 support="$owner_home/chatterbox/matrix_support.py"
 owner test -r /var/lib/chatterbox-listings/listings.json
@@ -55,7 +61,7 @@ owner install -m 0755 "$stage/marketplace-replies.py" "$handler.new"
 owner mv -f -- "$handler.new" "$handler"
 if sudo -n /usr/bin/systemctl restart chatterbox.service && ready "$previous"; then
     owner mkdir -p "$owner_home/.local/bin"
-    owner /usr/bin/python -c 'import pathlib,os; p=pathlib.Path.home()/".local/bin/chatterbox"; t=p.with_name(".chatterbox.new"); t.write_text("#!/bin/sh\nexec /home/brandon/chatterbox/.venv/bin/python /home/brandon/chatterbox/marketplace-replies.py \"$@\"\n"); t.chmod(0o755); os.replace(t,p)'
+    owner /usr/bin/python -c 'import os,pathlib,sys; p=pathlib.Path.home()/".local/bin/chatterbox"; t=p.with_name(".chatterbox.new"); t.write_text("#!/bin/sh\nexec " + sys.argv[1] + " " + sys.argv[2] + " \"$@\"\n"); t.chmod(0o755); os.replace(t,p)' "$python" "$handler"
     owner sha256sum "$handler"
     printf 'Chatterbox deployed and activated. Backup: %s\n' "$backup"
 else
@@ -71,8 +77,8 @@ else
 fi
 
 
-# Retire the obsolete browser refresh on Nox.
-user_systemctl() { owner env XDG_RUNTIME_DIR="/run/user/$(id -u brandon)" systemctl --user "$@"; }
+# Retire the obsolete browser refresh.
+user_systemctl() { owner env XDG_RUNTIME_DIR="/run/user/$(id -u "$service_user")" systemctl --user "$@"; }
 user_systemctl disable --now chatterbox-listings.timer 2>/dev/null || true
 owner rm -f "$owner_home/.config/systemd/user/chatterbox-listings.service" "$owner_home/.config/systemd/user/chatterbox-listings.timer" "$owner_home/chatterbox/sync-listings.cjs"
 user_systemctl daemon-reload

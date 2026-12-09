@@ -50,7 +50,7 @@ from matrix_support import (
 HOME = Path.home()
 CONFIG_PATH = HOME / ".config/marketplace-replies/config.json"
 STATE_PATH = HOME / ".local/state/marketplace-replies/state.json"
-LISTINGS_PATH = Path("/var/lib/chatterbox-listings/listings.json")
+LISTINGS_PATH = Path(os.environ.get("CHATTERBOX_LISTINGS_PATH", "/var/lib/chatterbox-listings/listings.json"))
 LISTING_MAX_AGE_SECONDS = 2700
 MATRIX_ENV_PATH = (Path(os.environ["CREDENTIALS_DIRECTORY"]) / "marketplace-matrix.env"
     if "CREDENTIALS_DIRECTORY" in os.environ else HOME / ".config/marketplace-replies/matrix.env")
@@ -285,8 +285,8 @@ def matrix_request(root, token, path, method="GET", content=None):
 
 def notification_requester():
     # Existing service notification account, not the personal Matrix sender.
-    env = read_env(Path(os.environ["CREDENTIALS_DIRECTORY"]) / "brandon-runtime.env"
-        if "CREDENTIALS_DIRECTORY" in os.environ else HOME / ".config/odin/runtime.env")
+    env = read_env(Path(os.environ["CREDENTIALS_DIRECTORY"]) / "marketplace-runtime.env"
+        if "CREDENTIALS_DIRECTORY" in os.environ else HOME / ".config/marketplace-replies/runtime.env")
 
     def request(path, method="GET", content=None):
         return matrix_request(env["MATRIX_NOTIFY_HOMESERVER"], env["MATRIX_NOTIFY_ACCESS_TOKEN"],
@@ -364,7 +364,7 @@ def send_handover_notification(room, owner, txn, body):
 
 
 def glide_decide(payload: dict, timeout: float) -> dict:
-    # Reuse the installed, validated local client shared by Odin/MailWarden.
+    # Reuse the installed, validated local inference client.
     path = HOME / ".local/share/glide-decision/local_decision.py"
     spec = importlib.util.spec_from_file_location("chatterbox_glide_client", path)
     if spec is None or spec.loader is None:

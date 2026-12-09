@@ -6,23 +6,20 @@ Wants=network-online.target
 [Service]
 LoadCredentialEncrypted=marketplace-matrix.env:/etc/credstore.encrypted/marketplace-matrix.env
 LoadCredentialEncrypted=marketplace-recovery-key:/etc/credstore.encrypted/marketplace-recovery-key
-LoadCredentialEncrypted=brandon-runtime.env:/etc/credstore.encrypted/brandon-runtime.env
+LoadCredentialEncrypted=marketplace-runtime.env:/etc/credstore.encrypted/marketplace-runtime.env
 Type=simple
-User=brandon
-Group=brandon
-WorkingDirectory=/home/brandon/chatterbox
-ExecStart=/home/brandon/chatterbox/.venv/bin/python -u /home/brandon/chatterbox/marketplace-replies.py --serve
+User=chatterbox
+Group=chatterbox
+WorkingDirectory=%h/chatterbox
+ExecStart=%h/chatterbox/.venv/bin/python -u %h/chatterbox/marketplace-replies.py --serve
 Restart=on-failure
 RestartSec=10
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
-InaccessiblePaths=-/home/brandon/.ssh
-InaccessiblePaths=-/home/brandon/.gnupg
-InaccessiblePaths=-/home/brandon/.claude
-InaccessiblePaths=-/home/brandon/.codex
-InaccessiblePaths=-/home/brandon/.config/BraveSoftware
+InaccessiblePaths=-%h/.ssh
+InaccessiblePaths=-%h/.gnupg
 
 [Install]
 WantedBy=multi-user.target
