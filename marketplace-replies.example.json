@@ -13,6 +13,16 @@
   "handover_min_confidence": 0.75,
   "pickup_location": "Your suburb, near Your City",
   "replies": {
-    "payment": "Cash on pickup works best for me."
-  }
+    "payment": "Cash on pickup works best for me.",
+    "hold": "Sorry, it's first to pay and pick up.",
+    "condition": "It's still available and in good condition. Are you interested?"
+  },
+  "policy": [
+    "The seller's price is firm.",
+    "Cash on pickup is preferred.",
+    "First to pay and pick up gets the item.",
+    "There is no shipping.",
+    "The seller confirms every available item is in good condition and fully working."
+  ],
+  "currency_symbol": "$"
 }

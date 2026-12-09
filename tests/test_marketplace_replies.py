@@ -107,9 +107,13 @@ class MarketplaceRepliesTests(unittest.TestCase):
         self.assertEqual(options["pickup"], "Pickup is in Testville.")
         self.assertEqual(options["hold"], "Not holding, sorry. $75")
         request = module.glide_request("Buyer · SSD", [], "Where?", options, pickup_location="Testville")
-        self.assertIn("pickup is in Testville", request["questions"]["reply"]["instructions"])
+        self.assertIn("Pickup is in Testville", request["questions"]["reply"]["instructions"])
+        custom = module.glide_request("Buyer · SSD", [], "Hi", options, policy=["Bank transfer only."])
+        text = custom["questions"]["reply"]["instructions"]
+        self.assertIn("Bank transfer only.", text)
+        self.assertNotIn("Cash on pickup", text)
         bare = module.glide_request("Buyer · SSD", [], "Where?", module.reply_candidates(75))
-        self.assertIn("pickup location is not stated", bare["questions"]["reply"]["instructions"])
+        self.assertIn("pickup location is not stated", bare["questions"]["reply"]["instructions"].lower())
 
     def test_config_rejects_bad_reply_overrides(self):
         base = {"marketplace_space_id": "!a:b", "send_enabled": False, "self_senders": ["@x:b"]}
@@ -121,16 +125,23 @@ class MarketplaceRepliesTests(unittest.TestCase):
                 with self.assertRaises((ValueError, TypeError, KeyError)):
                     module.load_config(path)
 
-    def test_condition_reply_only_for_available_listings(self):
-        options = module.reply_candidates(599)
-        self.assertIn("good condition and everything works", options["condition"])
-        self.assertNotIn("condition", module.reply_candidates(599, False))
-        self.assertNotIn("condition", module.reply_candidates(None, None))
+    def test_condition_reply_only_when_configured_and_available(self):
+        cfg = {"replies": {"condition": "It works fine, no problems."}}
+        self.assertNotIn("condition", module.reply_candidates(599))
+        options = module.reply_candidates(599, True, cfg)
+        self.assertEqual(options["condition"], "It works fine, no problems.")
+        self.assertNotIn("condition", module.reply_candidates(599, False, cfg))
+        self.assertNotIn("condition", module.reply_candidates(None, None, cfg))
         request = module.glide_request("Buyer · Laptop", [], "Is there any problem ?", options)
         reply = request["questions"]["reply"]
         self.assertEqual(reply["criteria"]["condition"], options["condition"])
         self.assertIn("choose condition", reply["instructions"])
-        self.assertNotIn("assume item condition", reply["instructions"])
+        plain = module.glide_request("Buyer · Laptop", [], "Hi", module.reply_candidates(599))
+        self.assertNotIn("choose condition", plain["questions"]["reply"]["instructions"])
+
+    def test_currency_symbol_in_handover_message(self):
+        self.assertIn("£50", module.handover_message("!r:s", "$e", "Item", 50, "ok", "£"))
+        self.assertIn("$50", module.handover_message("!r:s", "$e", "Item", 50, "ok"))
 
     def test_handover_decision_is_independent(self):
         request = module.glide_request("Buyer · SSD", [], "Can I collect tomorrow?",
