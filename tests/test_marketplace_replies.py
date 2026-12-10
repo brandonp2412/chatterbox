@@ -414,6 +414,104 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.bot.client.room_send.await_count, 1)
 
 
+class UnansweredAlertTests(unittest.IsolatedAsyncioTestCase):
+    room = "!new:example.org"
+    buyer = "@facebook_123:example.org"
+
+    def setUp(self):
+        from unittest.mock import AsyncMock, Mock
+
+        self.bot = object.__new__(module.Bot)
+        self.bot.state = {
+            "manual_rooms": [],
+            "replies_sent": {},
+            "handovers": {},
+            "unanswered_alerts": {},
+            "unanswered_alert_since": 900_000,
+        }
+        self.bot.cfg = {"unanswered_alert_seconds": 180}
+        self.bot.self_senders = {"@self:example.org"}
+        self.bot.user_id = "@self:example.org"
+        self.bot.bridge_listing_names = {self.room: "Gaurav · Laptop"}
+        self.bot.persist = Mock()
+        self.chunk = [
+            {"type": "m.room.encrypted", "sender": self.buyer, "event_id": "$prompt", "origin_server_ts": 1_000_000},
+            {"type": "m.room.encrypted", "sender": self.buyer, "event_id": "$first", "origin_server_ts": 999_990},
+        ]
+        self.bot.api = types.SimpleNamespace(messages=AsyncMock(side_effect=lambda *a, **k: {"chunk": self.chunk}))
+
+    async def check(self, now_s=1_200.0, busy=frozenset()):
+        with patch.object(module.time, "time", return_value=now_s):
+            return await self.bot.alert_if_unanswered(self.room, busy)
+
+    async def test_new_chat_without_reply_pings_once_in_chat(self):
+        with patch.object(module, "send_seller_ping", return_value="$alert") as ping:
+            self.assertTrue(await self.check())
+            self.assertFalse(await self.check())
+        ping.assert_called_once()
+        args = ping.call_args.args
+        self.assertEqual((args[1], args[2], args[3]), (self.room, "@self:example.org", "$prompt"))
+        self.assertTrue(args[4].startswith("chatterbox-unanswered-"))
+        self.assertEqual(args[5], module.UNANSWERED_ALERT_TEXT)
+        self.assertEqual(
+            self.bot.state["unanswered_alerts"][self.room], {"event_id": "$prompt", "notification_event_id": "$alert"}
+        )
+
+    async def test_waits_for_the_delay_and_in_flight_decisions(self):
+        with patch.object(module, "send_seller_ping") as ping:
+            self.assertFalse(await self.check(now_s=1_100.0))
+            self.assertFalse(await self.check(busy=frozenset({"$prompt"})))
+        ping.assert_not_called()
+
+    async def test_answered_or_old_chats_never_ping(self):
+        cases = [
+            lambda: self.chunk.insert(
+                1, {"type": "m.room.encrypted", "sender": "@self:example.org", "origin_server_ts": 999_995}
+            ),
+            lambda: self.bot.state["manual_rooms"].append(self.room),
+            lambda: self.bot.state["replies_sent"].update({self.room: ["availability"]}),
+            lambda: self.bot.state["handovers"].update({self.room: {}}),
+            lambda: self.bot.state.update(unanswered_alert_since=1_000_001),
+            lambda: self.chunk.clear(),
+        ]
+        with patch.object(module, "send_seller_ping") as ping:
+            for change in cases:
+                self.setUp()
+                change()
+                self.assertFalse(await self.check())
+        ping.assert_not_called()
+
+    async def test_falls_back_to_handover_room(self):
+        self.bot.cfg["handover_room_id"] = "!alerts:example.org"
+        with (
+            patch.object(module, "send_seller_ping", side_effect=OSError()),
+            patch.object(module, "send_handover_notification", return_value="$fallback") as fallback,
+        ):
+            self.assertTrue(await self.check())
+        self.assertEqual(fallback.call_args.args[0], "!alerts:example.org")
+        self.assertIn("No reply sent", fallback.call_args.args[3])
+        self.assertIn(self.room, fallback.call_args.args[3])
+
+    async def test_failure_without_fallback_retries_later(self):
+        with patch.object(module, "send_seller_ping", side_effect=[OSError(), "$alert"]) as ping:
+            with self.assertRaises(OSError):
+                await self.check()
+            self.assertNotIn(self.room, self.bot.state["unanswered_alerts"])
+            self.assertTrue(await self.check())
+        self.assertEqual(ping.call_args_list[0].args[4], ping.call_args_list[1].args[4])
+
+    def test_alert_delay_config(self):
+        base = {"marketplace_space_id": "!a:b", "send_enabled": False, "self_senders": ["@x:b"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps(base))
+            self.assertEqual(module.load_config(path)["unanswered_alert_seconds"], 180)
+            for bad in (0, -1, "60", True, 90000):
+                path.write_text(json.dumps(dict(base, unanswered_alert_seconds=bad)))
+                with self.assertRaises(ValueError):
+                    module.load_config(path)
+
+
 class BuyerReadyPingTests(unittest.TestCase):
     def test_unmutes_then_pings_without_a_bridgeable_message(self):
         calls = []
@@ -611,12 +709,17 @@ class LiveRepliesTests(unittest.IsolatedAsyncioTestCase):
                 }
             )
         )
+        self.handler.bot.alert_if_unanswered = AsyncMock()
         with patch.object(module.time, "time", return_value=1_000.010):
             await self.handler.recover_pending()
             self.handler.decrypt.assert_not_awaited()
             self.handler.bot.listing_for_room.return_value = (75, False)
             await self.handler.recover_pending()
         self.handler.bot.api.messages.assert_awaited_once()
+        self.assertEqual(self.handler.bot.alert_if_unanswered.await_count, 2)
+        await self.handler.locks[room].acquire()
+        await self.handler.recover_pending()
+        self.assertEqual(self.handler.bot.alert_if_unanswered.await_count, 2)
 
     async def test_live_only_and_dedup(self):
         event = self.evt()

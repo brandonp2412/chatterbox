@@ -67,6 +67,8 @@ MARKETPLACE_NAME = "Marketplace"
 MAX_MESSAGE_AGE_MS = 120_000  # live admission
 RECOVERY_MAX_AGE_MS = 24 * 60 * 60 * 1000
 RECOVERY_INTERVAL_SECONDS = 60
+DEFAULT_UNANSWERED_ALERT_SECONDS = 180
+UNANSWERED_ALERT_TEXT = "Chatterbox didn't reply to this new chat. Over to you."
 DEFAULT_GLIDE_TIMEOUT_SECONDS = 1800
 MAX_GLIDE_TIMEOUT_SECONDS = 3600
 REPLY_GRACE_SECONDS = 180
@@ -139,6 +141,9 @@ def load_config(path: Path) -> dict[str, Any]:
     if not isinstance(policy, list) or not all(isinstance(v, str) for v in policy):
         raise TypeError("policy must be a list of sentences")
     reply_candidates(1, True, cfg)  # fail on bad templates at load time
+    cfg.setdefault("unanswered_alert_seconds", DEFAULT_UNANSWERED_ALERT_SECONDS)
+    if type(cfg["unanswered_alert_seconds"]) not in (int, float) or not 0 < cfg["unanswered_alert_seconds"] <= 86400:
+        raise ValueError("Invalid unanswered alert delay")
     cfg.setdefault("reply_once", True)
     cfg.setdefault("refresh_interval_seconds", 300)
     cfg.setdefault("reply_delay_seconds", 3)
@@ -409,6 +414,11 @@ def notification_requester():
 
 
 def send_buyer_ready_ping(api, room, owner, buyer_event, txn, price, currency="$"):
+    amount = f" (listed at {currency}{price})" if price is not None else ""
+    return send_seller_ping(api, room, owner, buyer_event, txn, f"Buyer is ready{amount}. Over to you.")
+
+
+def send_seller_ping(api, room, owner, buyer_event, txn, body):
     """Unmute the buyer's chat and ping the seller there. Nothing reaches the buyer.
 
     The ping is an m.notice from an account with no bridge login, which the
@@ -450,13 +460,12 @@ def send_buyer_ready_ping(api, room, owner, buyer_event, txn, price, currency="$
             "actions": [*loud, {"set_tweak": "highlight"}],
         },
     )
-    amount = f" (listed at {currency}{price})" if price is not None else ""
     result = request(
         "rooms/" + quoted + "/send/m.room.message/" + txn,
         "PUT",
         {
             "msgtype": "m.notice",
-            "body": f"Buyer is ready{amount}. Over to you.",
+            "body": body,
             "m.mentions": {"user_ids": [owner]},
             BUYER_READY_KEY: True,
             "m.relates_to": {"m.in_reply_to": {"event_id": buyer_event}},
@@ -568,6 +577,8 @@ class Bot:
             "bot_echoes": {},
             "replies_sent": {},
             "handovers": {},
+            "unanswered_alerts": {},
+            "unanswered_alert_since": 0,
         }
         if self.state_path.exists():
             existing = json.loads(self.state_path.read_text())
@@ -804,6 +815,57 @@ class Bot:
         LOG.info("Marketplace handover notification delivered")
         return alert_id
 
+    async def alert_if_unanswered(self, room: str, busy=frozenset()) -> bool:
+        """Ping the seller once when a new chat has gone unanswered by anyone.
+
+        Covers every way a reply can fail to happen: a no_reply decision, low
+        confidence, an inactive listing, a skipped or failed send, or a crash.
+        """
+        alerts = self.state.setdefault("unanswered_alerts", {})
+        if (
+            room in alerts
+            or room in self.state.get("manual_rooms", [])
+            or self.state.get("replies_sent", {}).get(room)
+            or room in self.state.get("handovers", {})
+        ):
+            return False
+        batch = await self.api.messages(room, 50)
+        messages = [e for e in batch.get("chunk", []) if e.get("type") in ("m.room.message", "m.room.encrypted")]
+        if any(e.get("sender") in self.self_senders for e in messages):
+            return False
+        buyer = next((e for e in messages if str(e.get("sender", "")).startswith("@facebook_")), None)
+        if buyer is None or not isinstance(buyer.get("event_id"), str) or buyer["event_id"] in busy:
+            return False
+        stamp = buyer.get("origin_server_ts", 0)
+        delay_ms = self.cfg.get("unanswered_alert_seconds", DEFAULT_UNANSWERED_ALERT_SECONDS) * 1000
+        # Chats from before this alert existed are never alerted retroactively.
+        if type(stamp) is not int or stamp < self.state.get("unanswered_alert_since", 0):
+            return False
+        if int(time.time() * 1000) - stamp < delay_ms:
+            return False
+        event_id = buyer["event_id"]
+        txn = "chatterbox-unanswered-" + hashlib.sha256((room + "\0" + event_id).encode()).hexdigest()[:32]
+        try:
+            alert_id = await asyncio.to_thread(
+                send_seller_ping, self.api, room, self.user_id, event_id, txn, UNANSWERED_ALERT_TEXT
+            )
+        except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if not self.cfg.get("handover_room_id"):
+                raise
+            LOG.warning("In-chat unanswered alert failed (%s); using the handover room", type(exc).__name__)
+            listing = self.bridge_listing_names.get(room, "")
+            alert_id = await asyncio.to_thread(
+                send_handover_notification,
+                self.cfg["handover_room_id"],
+                self.user_id,
+                txn,
+                f"Marketplace · No reply sent\n{listing}\nhttps://matrix.to/#/{room}/{event_id}",
+            )
+        alerts[room] = {"event_id": event_id, "notification_event_id": alert_id}
+        self.persist()
+        LOG.info("Unanswered new Marketplace chat alert delivered")
+        return True
+
     async def queue_handover(self, room, event):
         records = self.state.setdefault("handovers", {})
         if room not in records:
@@ -1006,6 +1068,9 @@ class LiveReplies:
         self.bot = Bot(cfg, env, state_path, client=client)
         self.bot.trust_own_device = trust_own_device
         self.bot.started_ms = int(time.time() * 1000)
+        if not self.bot.state.get("unanswered_alert_since"):
+            self.bot.state["unanswered_alert_since"] = self.bot.started_ms
+            self.bot.persist()
         self.tasks = {}
         self.locks = {}
         self.audited = set()
@@ -1214,6 +1279,19 @@ class LiveReplies:
             except Exception as exc:
                 LOG.exception(
                     "Marketplace pending-room check failed (%s)",
+                    type(exc).__name__,
+                    exc_info=(type(exc), RuntimeError("redacted"), None),
+                )
+        for room_id in sorted(self.bot.allowed_rooms):
+            lock = self.locks.setdefault(room_id, asyncio.Lock())
+            if lock.locked():  # A decision is in progress; check again next pass.
+                continue
+            try:
+                async with lock:
+                    await self.bot.alert_if_unanswered(room_id, frozenset(self.tasks))
+            except Exception as exc:
+                LOG.exception(
+                    "Unanswered chat alert failed (%s); will retry",
                     type(exc).__name__,
                     exc_info=(type(exc), RuntimeError("redacted"), None),
                 )
