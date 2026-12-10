@@ -288,6 +288,22 @@ def glide_request(
         if "availability_pickup" in candidates
         else ""
     )
+    availability_text = (
+        "Availability always gets answered once: when the buyer asks whether the item is still available and "
+        "the seller has not already confirmed availability in the recent messages, choose availability even if "
+        "the same message adds a side comment or another question no candidate answers, "
+        "such as software, operating system, compatibility, specs, accessories, photos or 'can X be installed'. "
+        "Ignore that addendum; the seller will follow up on it personally. "
+        + (
+            "If the extra question is about general condition or whether it works, choose condition instead. "
+            if "condition" in candidates
+            else ""
+        )
+        + "This does not apply when the same message makes a price offer or asks for a discount, hold, delivery "
+        "or shipping; follow those rules instead. "
+        if "availability" in candidates
+        else ""
+    )
     return {
         "state": {
             "room_name": room_name,
@@ -317,7 +333,9 @@ def glide_request(
                     "or answer questions that require the seller's personal knowledge. "
                     + condition_text
                     + combined_text
-                    + "If multiple questions cannot be answered by one candidate, or uncertain, choose no_reply. "
+                    + availability_text
+                    + "Apart from that availability rule, if multiple questions cannot be answered by one candidate, "
+                    "or uncertain, choose no_reply. "
                     "Do not reply just because a message contains a keyword. "
                     "An offer at the known asking price is not a lower offer; "
                     "defer to the seller if acceptance is needed."

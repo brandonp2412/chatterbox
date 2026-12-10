@@ -167,6 +167,20 @@ class MarketplaceRepliesTests(unittest.TestCase):
         plain = module.glide_request("Buyer · Laptop", [], "Hi", module.reply_candidates(599))
         self.assertNotIn("choose condition", plain["questions"]["reply"]["instructions"])
 
+    def test_availability_answered_despite_unanswerable_addendum(self):
+        msg = "Hi, is this available? Windows can be installed"
+        options = module.reply_candidates(599, True, {"replies": {"condition": "Works fine."}})
+        text = module.glide_request("Buyer · Laptop", [], msg, options)["questions"]["reply"]["instructions"]
+        self.assertIn("choose availability even if", text)
+        self.assertIn("Ignore that addendum", text)
+        self.assertIn("not already confirmed availability", text)
+        self.assertIn("choose condition instead", text)
+        self.assertIn("Apart from that availability rule", text)
+        plain = module.glide_request("Buyer · Laptop", [], "Is it working?", module.reply_candidates(599))
+        self.assertNotIn("choose condition instead", plain["questions"]["reply"]["instructions"])
+        unknown = module.glide_request("Buyer · Laptop", [], msg, module.reply_candidates(599, None))
+        self.assertNotIn("choose availability", unknown["questions"]["reply"]["instructions"])
+
     def test_currency_symbol_in_handover_message(self):
         self.assertIn("£50", module.handover_message("!r:s", "$e", "Item", 50, "ok", "£"))
         self.assertIn("$50", module.handover_message("!r:s", "$e", "Item", 50, "ok"))
