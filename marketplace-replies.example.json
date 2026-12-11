@@ -12,6 +12,7 @@
   "handover_room_id": "",
   "handover_min_confidence": 0.75,
   "pickup_location": "Your suburb, near Your City",
+  "pickup_address": "1 Example Street, Your suburb",
   "replies": {
     "payment": "Cash on pickup works best for me.",
     "hold": "Sorry, it's first to pay and pick up.",

@@ -25,6 +25,8 @@ Settings live in `~/.config/marketplace-replies/config.json` (see `marketplace-r
 Glide only chooses between fixed replies; it never writes text. The replies are built in code and you adjust them in the config:
 
 - `pickup_location`: the place named in pickup replies, for example `"Suburb, near City"`. If it's empty, the pickup, delivery and availability-plus-pickup replies are not offered.
+- `pickup_address`: the exact address. When Glide decides a buyer is ready (they accept the price, arrange a time or ask for the address after committing), Chatterbox sends this address as its closing message and only then pings you. It is never sent in chats you've replied to yourself, and a failed or uncertain send is never retried; the ping says whether it went. Leave it empty to hand over without it.
+- `pickup_address_message`: the text of that closing message. It must contain `{address}` and can use `{price}`, `{listed}` and `{pickup}`. Default `"Great! The pickup address is {address}."`.
 - `replies`: reply text, keyed by name. Defaults exist for `greeting`, `decline_offer`, `price_question`, `acknowledge`, `availability` and the pickup ones. `payment`, `hold`, `condition` and `pickup_payment` are only offered if you write them here. Templates can use `{price}`, `{listed}` and `{pickup}`.
 - `policy`: optional list of sentences describing your terms (firm price, payment, shipping, item condition). All of them are added to the Glide prompt as background, in order, together with the pickup location. Glide uses them to decide which reply fits; none is "picked". Keep them consistent with your `replies`. The default is just "The seller's price is firm."
 - `currency_symbol`: shown in handover alerts. Default `$`.

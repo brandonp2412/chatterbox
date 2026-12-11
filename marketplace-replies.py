@@ -85,6 +85,7 @@ MAX_SEEN = 4096
 QUICK_RESPONSE_PROMPT = "Send a quick response"
 BRIDGE_FOLLOWUP_PROMPTS = {QUICK_RESPONSE_PROMPT, "Message sent"}
 BRIDGE_NOTICES = BRIDGE_FOLLOWUP_PROMPTS | {"Your rating was submitted", "You can now rate each other"}
+DEFAULT_PICKUP_ADDRESS_MESSAGE = "Great! The pickup address is {address}."
 BUYER_READY_KEY = "chatterbox_buyer_ready"
 BUYER_READY_RULE = "chatterbox.buyer_ready"
 LOG = logging.getLogger("marketplace-replies")
@@ -132,6 +133,13 @@ def load_config(path: Path) -> dict[str, Any]:
         raise TypeError("currency_symbol must be a string")
     if not isinstance(cfg.setdefault("pickup_location", ""), str):
         raise TypeError("pickup_location must be a string")
+    if not isinstance(cfg.setdefault("pickup_address", ""), str):
+        raise TypeError("pickup_address must be a string")
+    if not isinstance(cfg.setdefault("pickup_address_message", DEFAULT_PICKUP_ADDRESS_MESSAGE), str):
+        raise TypeError("pickup_address_message must be a string")
+    if "{address}" not in cfg["pickup_address_message"]:
+        raise ValueError("pickup_address_message must contain {address}")
+    pickup_address_message(dict(cfg, pickup_address="x"), 1)  # fail on a bad template at load time
     replies = cfg.setdefault("replies", {})
     if not isinstance(replies, dict) or not all(isinstance(v, str) for v in replies.values()):
         raise TypeError("replies must map reply keys to template strings")
@@ -260,6 +268,16 @@ REPLY_KEYS = (frozenset(reply_candidates(1, True, {"pickup_location": "x"})) - {
 
 
 DEFAULT_POLICY = ["The seller's price is firm."]
+
+
+def pickup_address_message(cfg: dict[str, Any], price: int | None) -> str:
+    """The closing message that gives a ready buyer the exact address, or "" when none is configured."""
+    address = str(cfg.get("pickup_address", "")).strip()
+    if not address:
+        return ""
+    listed = f"${price}" if price is not None else "the advertised price"
+    template = str(cfg.get("pickup_address_message") or DEFAULT_PICKUP_ADDRESS_MESSAGE)
+    return template.format(address=address, price=price, listed=listed, pickup=cfg.get("pickup_location", ""))
 
 
 def glide_request(
@@ -413,9 +431,13 @@ def notification_requester():
     return request
 
 
-def send_buyer_ready_ping(api, room, owner, buyer_event, txn, price, currency="$"):
+ADDRESS_NOTES = {True: "Pickup address sent.", False: "The pickup address was NOT sent."}
+
+
+def send_buyer_ready_ping(api, room, owner, buyer_event, txn, price, currency="$", address_sent=None):
     amount = f" (listed at {currency}{price})" if price is not None else ""
-    return send_seller_ping(api, room, owner, buyer_event, txn, f"Buyer is ready{amount}. Over to you.")
+    note = f" {ADDRESS_NOTES[address_sent]}" if address_sent in ADDRESS_NOTES else ""
+    return send_seller_ping(api, room, owner, buyer_event, txn, f"Buyer is ready{amount}.{note} Over to you.")
 
 
 def send_seller_ping(api, room, owner, buyer_event, txn, body):
@@ -787,10 +809,65 @@ class Bot:
             return None
         return key, body
 
+    async def send_pickup_address(self, room) -> bool | None:
+        """Give a ready buyer the exact pickup address, at most once, before the seller is pinged.
+
+        Returns True when it was sent, False when it should have gone but did not
+        (or its outcome is unknown), and None when it does not apply.
+        """
+        record = self.state["handovers"][room]
+        status = record.get("address")
+        if status != "pending":
+            return {"sent": True, "started": False, "failed": False}.get(status)
+        body = pickup_address_message(self.cfg, record.get("price"))
+        if (
+            not body
+            or not self.cfg["send_enabled"]
+            or room in self.state.get("manual_rooms", [])
+            or room not in self.allowed_rooms
+            or not (self.client.rooms.get(room) and self.client.rooms[room].encrypted)
+            or self.listing_for_room(room)[1] is not True
+        ):
+            record["address"] = "skipped"
+            self.persist()
+            return None
+        # Record intent first: an uncertain send is never repeated.
+        record["address"] = "started"
+        self.persist()
+        txn = "chatterbox-address-" + hashlib.sha256(room.encode()).hexdigest()[:32]
+        try:
+            response = await self.send_text(room, body, txn)
+        except Exception as exc:
+            record["address"] = "failed"
+            self.persist()
+            LOG.exception(
+                "Pickup address send failed (%s); the seller will be told",
+                type(exc).__name__,
+                exc_info=(type(exc), RuntimeError("redacted"), None),
+            )
+            return False
+        if response is None:
+            record["address"] = "skipped"
+            self.persist()
+            return None
+        if not isinstance(response, RoomSendResponse):
+            record["address"] = "failed"
+            self.persist()
+            LOG.error("Matrix did not confirm the pickup address send (%s)", type(response).__name__)
+            return False
+        record["address"] = "sent"
+        self.state["bot_echoes"][response.event_id] = int(time.time() * 1000)
+        self.state.setdefault("replies_sent", {}).setdefault(room, []).append("pickup_address")
+        self.persist()
+        LOG.info("Sent the pickup address to a ready buyer")
+        return True
+
     async def deliver_handover(self, room):
         record = self.state["handovers"][room]
         if record.get("notification_event_id"):
             return record["notification_event_id"]
+        # The address is the closing act; the seller is pinged only after it.
+        address_sent = await self.send_pickup_address(room)
         alert_id = None
         if record.get("event_id"):
             try:
@@ -803,12 +880,16 @@ class Bot:
                     record["txn"],
                     record.get("price"),
                     self.cfg.get("currency_symbol", "$"),
+                    address_sent,
                 )
             except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
                 LOG.warning("In-chat buyer ping failed (%s); using the handover room", type(exc).__name__)
         if alert_id is None:
+            body = record["body"]
+            if address_sent in ADDRESS_NOTES:
+                body += "\n" + ADDRESS_NOTES[address_sent]
             alert_id = await asyncio.to_thread(
-                send_handover_notification, self.cfg["handover_room_id"], self.user_id, record["txn"], record["body"]
+                send_handover_notification, self.cfg["handover_room_id"], self.user_id, record["txn"], body
             )
         record["notification_event_id"] = alert_id
         self.persist()
@@ -866,6 +947,38 @@ class Bot:
         LOG.info("Unanswered new Marketplace chat alert delivered")
         return True
 
+    async def send_text(
+        self, room: str, body: str, tx_id: str, unchanged: Callable[[], Awaitable[bool]] | None = None
+    ) -> Any:
+        """Send one encrypted text. Returns None if the listing went inactive or `unchanged` says stop."""
+        repaired: set[str] = set()
+        while True:
+            if self.listing_for_room(room)[1] is not True:
+                return None
+            try:
+                return await self.client.room_send(
+                    room_id=room,
+                    message_type="m.room.message",
+                    content={"msgtype": "m.text", "body": body},
+                    tx_id=tx_id,
+                    ignore_unverified_devices=False,
+                )
+            except OlmUnverifiedDeviceError as exc:
+                # The error is before transmission; reuse the same transaction.
+                trust = getattr(self, "trust_own_device", None)
+                device_id = getattr(exc.device, "id", None)
+                if (
+                    not trust
+                    or not device_id
+                    or device_id in repaired
+                    or len(repaired) >= 16
+                    or not await trust(exc.device)
+                ):
+                    raise
+                repaired.add(device_id)
+                if unchanged is not None and not await unchanged():
+                    return None
+
     async def queue_handover(self, room, event):
         records = self.state.setdefault("handovers", {})
         if room not in records:
@@ -878,6 +991,7 @@ class Bot:
                 "txn": "chatterbox-" + hashlib.sha256(room.encode()).hexdigest(),
                 "event_id": event.event_id,
                 "price": price,
+                "address": "pending",
                 "body": handover_message(
                     room,
                     event.event_id,
@@ -961,7 +1075,11 @@ class Bot:
         reply_key, reply_body = choice
         if reply_key == "handover":
             if dry_run:
-                return {"status": "would_notify"}
+                preview: dict[str, Any] = {"status": "would_notify"}
+                address = pickup_address_message(self.cfg, self.listing_for_room(room)[0])
+                if address and room not in self.state.get("manual_rooms", []):
+                    preview["pickup_address"] = address
+                return preview
             if self.cfg["send_enabled"] and self.cfg.get("handover_room_id"):
                 await self.queue_handover(room, event)
             return
@@ -1001,38 +1119,19 @@ class Bot:
         # Record intent first: a network timeout must never cause an automatic duplicate.
         self.state["attempts"][attempt_id] = "started"
         self.persist()
+
+        async def unchanged() -> bool:
+            if (
+                not replay and not recent_inbound(event, self.started_ms, int(time.time() * 1000))
+            ) or not await self.is_latest_inbound(room, event_id):
+                LOG.info("Skipped Marketplace event: changed during trust check")
+                return False
+            return True
+
         try:
-            repaired: set[str] = set()
-            while True:
-                if self.listing_for_room(room)[1] is not True:
-                    return
-                try:
-                    response = await self.client.room_send(
-                        room_id=room,
-                        message_type="m.room.message",
-                        content={"msgtype": "m.text", "body": reply_body},
-                        tx_id=attempt_id,
-                        ignore_unverified_devices=False,
-                    )
-                    break
-                except OlmUnverifiedDeviceError as exc:
-                    # The error is before transmission; reuse the same transaction.
-                    trust = getattr(self, "trust_own_device", None)
-                    device_id = getattr(exc.device, "id", None)
-                    if (
-                        not trust
-                        or not device_id
-                        or device_id in repaired
-                        or len(repaired) >= 16
-                        or not await trust(exc.device)
-                    ):
-                        raise
-                    repaired.add(device_id)
-                    if (
-                        not replay and not recent_inbound(event, self.started_ms, int(time.time() * 1000))
-                    ) or not await self.is_latest_inbound(room, event_id):
-                        LOG.info("Skipped Marketplace event: changed during trust check")
-                        return
+            response = await self.send_text(room, reply_body, attempt_id, unchanged)
+            if response is None:
+                return
         except Exception as exc:
             LOG.exception(
                 "Encrypted Matrix send failed (%s); intent retained to prevent replay",

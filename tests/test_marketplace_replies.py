@@ -153,6 +153,24 @@ class MarketplaceRepliesTests(unittest.TestCase):
                 with self.assertRaises((ValueError, TypeError, KeyError)):
                     module.load_config(path)
 
+    def test_pickup_address_comes_from_config(self):
+        self.assertEqual(module.pickup_address_message({}, 75), "")
+        cfg = {"pickup_address": " 1 Test St ", "pickup_address_message": "See you at {address}, {listed} cash."}
+        self.assertEqual(module.pickup_address_message(cfg, 75), "See you at 1 Test St, $75 cash.")
+        base = {"marketplace_space_id": "!a:b", "send_enabled": False, "self_senders": ["@x:b"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps(dict(base, pickup_address="1 Test St")))
+            self.assertIn("{address}", module.load_config(path)["pickup_address_message"])
+            for extra in (
+                {"pickup_address": 5},
+                {"pickup_address_message": "No placeholder"},
+                {"pickup_address_message": "{address} {nope}"},
+            ):
+                path.write_text(json.dumps(dict(base, **extra)))
+                with self.assertRaises((ValueError, TypeError, KeyError)):
+                    module.load_config(path)
+
     def test_condition_reply_only_when_configured_and_available(self):
         cfg = {"replies": {"condition": "It works fine, no problems."}}
         self.assertNotIn("condition", module.reply_candidates(599))
@@ -303,6 +321,75 @@ class ReplySafetyTests(unittest.IsolatedAsyncioTestCase):
             await self.bot.deliver_handover(self.room)
             self.assertEqual(send.call_args_list[0], send.call_args_list[1])
             self.assertEqual(self.bot.state["handovers"][self.room]["notification_event_id"], "$alert")
+
+    def ready_buyer(self, address="2/26 Example Road, Testville"):
+        from unittest.mock import MagicMock
+
+        self.bot.cfg["handover_room_id"] = "!alerts:example.org"
+        self.bot.cfg["pickup_address"] = address
+        self.bot.user_id = "@self:example.org"
+        self.bot.api = None
+        self.bot.bridge_listing_names = {self.room: "Buyer · SSD"}
+        self.bot.adjudicate.return_value = ("handover", "")
+        response = MagicMock()
+        response.event_id = "$address"
+        self.bot.client.room_send.return_value = response
+        return response
+
+    async def test_ready_buyer_gets_configured_address_before_seller_ping(self):
+        response = self.ready_buyer()
+        order = []
+        self.bot.client.room_send.side_effect = lambda **kw: order.append("address") or response
+
+        def ping(*args):
+            order.append("ping")
+            return "$ping"
+
+        with (
+            patch.object(module, "RoomSendResponse", type(response)),
+            patch.object(module, "send_buyer_ready_ping", side_effect=ping) as sent_ping,
+        ):
+            await self.dispatch(self.evt())
+            await self.dispatch(self.evt())
+            await self.bot.deliver_handover(self.room)
+        self.assertEqual(order, ["address", "ping"])
+        body = self.bot.client.room_send.call_args.kwargs["content"]["body"]
+        self.assertEqual(body, "Great! The pickup address is 2/26 Example Road, Testville.")
+        self.assertIs(sent_ping.call_args.args[7], True)
+        record = self.bot.state["handovers"][self.room]
+        self.assertEqual(record["address"], "sent")
+        self.assertIn("$address", self.bot.state["bot_echoes"])
+
+    async def test_failed_address_send_is_never_retried_and_seller_is_told(self):
+        self.ready_buyer()
+        self.bot.client.room_send.side_effect = OSError()
+        with patch.object(module, "send_buyer_ready_ping", side_effect=[OSError(), "$ping"]) as ping:
+            with patch.object(module, "send_handover_notification", side_effect=OSError()) as fallback:
+                with self.assertRaises(OSError):
+                    await self.bot.queue_handover(self.room, self.evt())
+            self.assertIn("NOT sent", fallback.call_args.args[3])
+            await self.bot.deliver_handover(self.room)
+        self.bot.client.room_send.assert_awaited_once()
+        self.assertIs(ping.call_args.args[7], False)
+        self.assertEqual(self.bot.state["handovers"][self.room]["address"], "failed")
+
+    async def test_address_skipped_in_manual_rooms_unconfigured_or_old_records(self):
+        self.ready_buyer()
+        self.bot.state["manual_rooms"].append(self.room)
+        with patch.object(module, "send_buyer_ready_ping", return_value="$ping") as ping:
+            await self.dispatch(self.evt())
+            self.assertIsNone(ping.call_args.args[7])
+        self.bot.state["manual_rooms"].clear()
+        self.bot.state["handovers"] = {self.room: {"txn": "t", "event_id": "$fresh", "price": 75, "body": "b"}}
+        with patch.object(module, "send_buyer_ready_ping", return_value="$ping"):
+            await self.bot.deliver_handover(self.room)
+        self.bot.state["handovers"] = {}
+        self.ready_buyer(address="")
+        event = self.evt()
+        event.event_id = "$later"
+        with patch.object(module, "send_buyer_ready_ping", return_value="$ping"):
+            await self.dispatch(event)
+        self.bot.client.room_send.assert_not_awaited()
 
     async def test_inactive_listing_never_adjudicates(self):
         for available in (False, None):
