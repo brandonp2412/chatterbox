@@ -1,4 +1,4 @@
-chatterbox
+/chatterbox
 *.log
 config.yaml
 vendor/

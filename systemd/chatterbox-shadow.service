@@ -1,0 +1,28 @@
+[Unit]
+Description=Chatterbox Go port in shadow mode (reads only, logs what it would send)
+After=network-online.target chatterbox.service
+Wants=network-online.target
+
+[Service]
+# Read the same rooms and key backup as the live service. The notification
+# account (marketplace-runtime.env) is deliberately not loaded.
+LoadCredentialEncrypted=marketplace-matrix.env:/etc/credstore.encrypted/marketplace-matrix.env
+LoadCredentialEncrypted=marketplace-recovery-key:/etc/credstore.encrypted/marketplace-recovery-key
+Type=simple
+User=chatterbox
+Group=chatterbox
+WorkingDirectory=%h/chatterbox-shadow
+ExecStart=%h/chatterbox-shadow/chatterbox --serve --shadow
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+# The live service's config and state can be read but never written.
+ReadOnlyPaths=%h/.config/marketplace-replies %h/.local/state/marketplace-replies
+InaccessiblePaths=-%h/.ssh
+InaccessiblePaths=-%h/.gnupg
+
+[Install]
+WantedBy=multi-user.target
