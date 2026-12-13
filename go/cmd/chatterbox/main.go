@@ -1,11 +1,13 @@
 // Command chatterbox answers Facebook Marketplace buyers over Matrix.
 //
-// This Go port currently runs only in shadow mode: it reads the same rooms
-// as the live Python service, decides what it would do, logs that, and
-// compares it with what Python actually did. It never sends anything.
+// --serve runs the reply service on the bot's own encrypted Matrix device.
+// --serve --shadow only reads, logs what it would do and compares that with
+// the old Python service. --manual-reply asks the running service to reply.
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -17,21 +19,49 @@ import (
 
 func main() {
 	serve := flag.Bool("serve", false, "Run the reply service")
-	shadow := flag.Bool("shadow", false, "Only log what would be sent, and compare with the live Python service")
+	shadow := flag.Bool("shadow", false, "With --serve: only log what would be sent, and compare with the Python service")
+	manual := flag.String("manual-reply", "", "Ask the running service to reply in this room `ROOM_ID`")
+	eventID := flag.String("event-id", "", "With --manual-reply: the exact inbound event; otherwise the latest message")
+	choice := flag.String("choice", "", "With --manual-reply: an operator-selected reply template; skips inference")
+	dryRun := flag.Bool("dry-run", false, "With --manual-reply: preview without sending or recording a send attempt")
 	flag.Parse()
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	if !*serve {
-		fmt.Fprintln(os.Stderr, "usage: chatterbox --serve --shadow")
+	switch {
+	case *manual != "" && !*serve:
+		os.Exit(manualReply(*manual, *eventID, *choice, *dryRun))
+	case *serve && *manual == "" && *shadow:
+		if err := runShadow(log); err != nil {
+			log.Error("Shadow stopped", "error", err.Error())
+			os.Exit(1)
+		}
+	case *serve && *manual == "":
+		if err := runLive(log); err != nil {
+			log.Error("Chatterbox stopped", "error", err.Error())
+			os.Exit(1)
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "usage: chatterbox --serve [--shadow] | --manual-reply ROOM_ID [--event-id ID] [--choice KEY] [--dry-run]")
 		os.Exit(2)
 	}
-	if !*shadow {
-		fmt.Fprintln(os.Stderr, "live mode is not ported yet: run with --shadow")
-		os.Exit(2)
+}
+
+// controlRoomID reads the floor price control room from the Go port's own
+// config; a missing file means no control room.
+func controlRoomID(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
 	}
-	if err := runShadow(log); err != nil {
-		log.Error("Shadow stopped", "error", err.Error())
-		os.Exit(1)
+	if err != nil {
+		return "", err
 	}
+	var cfg struct {
+		ControlRoomID string `json:"control_room_id"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg.ControlRoomID, nil
 }
 
 func runShadow(log *slog.Logger) error {
@@ -67,7 +97,26 @@ func runShadow(log *slog.Logger) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	floors, err := chatterbox.LoadFloors(filepath.Join(dir, "floors.json"))
+	if err != nil {
+		return err
+	}
+	if room, err := controlRoomID(filepath.Join(home, ".config/chatterbox-go/config.json")); err != nil {
+		return err
+	} else if room != "" {
+		owners := map[string]bool{env["MATRIX_USER_ID"]: true}
+		control := &chatterbox.ControlRoom{
+			RoomID: room, Floors: floors, ListingsPath: chatterbox.DefaultListingsPath(), Owners: owners, Log: log,
+			API: chatterbox.NewControlAPI(env["MATRIX_HOMESERVER_URL"], env["MATRIX_ACCESS_TOKEN"], room),
+		}
+		if err := control.Check(); err != nil {
+			log.Error("Floor price control room disabled", "error", err.Error())
+		} else {
+			go control.Run()
+		}
+	}
 	s := &chatterbox.Shadow{
+		Floors:       floors,
 		Cfg:          cfg,
 		UserID:       env["MATRIX_USER_ID"],
 		API:          api,

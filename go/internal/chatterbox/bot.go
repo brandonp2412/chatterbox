@@ -159,6 +159,21 @@ type Outcome struct {
 	Body    string `json:"body,omitempty"`
 	Reason  string `json:"reason,omitempty"`
 	EventID string `json:"sent_event_id,omitempty"`
+	// FloorFrom is what Glide picked before a floor price changed the decision.
+	FloorFrom string `json:"floor_from,omitempty"`
+	// PickupAddress is what a dry run would send after a handover.
+	PickupAddress string `json:"pickup_address,omitempty"`
+}
+
+// HandleOpts are handle_event's keyword arguments. Replay is an operator's
+// explicit request for one event (manual reply or one-shot): it skips the
+// freshness and seller-handled gates. DryRun decides without sending or
+// recording anything.
+type HandleOpts struct {
+	Recovery     bool
+	Replay       bool
+	DryRun       bool
+	ManualChoice string
 }
 
 func none(reason string) *Outcome { return &Outcome{Action: "none", Reason: reason} }
@@ -189,6 +204,8 @@ type Bot struct {
 	BeforeGlide func(room string, event *TextEvent)
 	// Extra echoes to treat as the bot's own (shadow: Python's live echoes).
 	ExtraEchoes func() map[string]bool
+	// Floors returns the seller's secret lowest price for a listing title.
+	Floors func(title string) (int, bool)
 
 	seen map[string]bool
 }
@@ -392,7 +409,14 @@ func (b *Bot) IsLatestInbound(room, eventID string) (bool, error) {
 }
 
 // Choice is an adjudicated reply, or a handover when Key is "handover".
-type Choice struct{ Key, Body string }
+type Choice struct {
+	Key, Body string
+	// FloorFrom is Glide's own pick when a floor price changed it.
+	FloorFrom string
+	// ThenHandover hands the chat over after the reply is sent; Agreed is the accepted amount.
+	ThenHandover bool
+	Agreed       string
+}
 
 // Adjudicate mirrors Bot.adjudicate (Glide inference, no manual choice).
 func (b *Bot) Adjudicate(room string, event *TextEvent, manualChoice string) (*Choice, error) {
@@ -470,7 +494,14 @@ func (b *Bot) Adjudicate(room string, event *TextEvent, manualChoice string) (*C
 		b.Log.Info("Listing changed during Glide adjudication; suppressing reply")
 		return nil, nil
 	}
-	if b.Cfg.ReplyOnce {
+	if manualChoice == "" {
+		// An operator's explicit pick is sent as chosen.
+		choice = b.applyFloor(room, event, choice, p3, history)
+	}
+	if choice.Key == "handover" {
+		return choice, nil
+	}
+	if b.Cfg.ReplyOnce && !floorRepeatable[choice.Key] {
 		for _, k := range b.State.RepliesSent[room] {
 			if k == choice.Key {
 				return nil, nil
@@ -565,6 +596,19 @@ func BuyerReadyBody(price *int, currency string, address AddressResult) string {
 	return fmt.Sprintf("Buyer is ready%s.%s Over to you.", amount, note)
 }
 
+// AgreedReadyBody pings the seller after the bot accepted an offer.
+func AgreedReadyBody(agreed string, price *int, currency string, address AddressResult) string {
+	listed := ""
+	if price != nil {
+		listed = fmt.Sprintf(", listed at %s%d", currency, *price)
+	}
+	note := ""
+	if n, ok := addressNote(address); ok {
+		note = " " + n
+	}
+	return fmt.Sprintf("Buyer agreed to %s%s.%s Over to you.", agreed, listed, note)
+}
+
 // DeliverHandover mirrors deliver_handover.
 func (b *Bot) DeliverHandover(room string) (string, error) {
 	record := b.State.Handovers[room]
@@ -574,8 +618,11 @@ func (b *Bot) DeliverHandover(room string) (string, error) {
 	addressSent := b.SendPickupAddress(room)
 	alertID := ""
 	if record.EventID != "" {
-		id, err := b.Actor.SellerPing(room, b.UserID, record.EventID, record.Txn,
-			BuyerReadyBody(record.Price, b.Cfg.CurrencySymbol, addressSent))
+		body := BuyerReadyBody(record.Price, b.Cfg.CurrencySymbol, addressSent)
+		if record.Agreed != "" {
+			body = AgreedReadyBody(record.Agreed, record.Price, b.Cfg.CurrencySymbol, addressSent)
+		}
+		id, err := b.Actor.SellerPing(room, b.UserID, record.EventID, record.Txn, body)
 		if err != nil {
 			b.Log.Warn("In-chat buyer ping failed; using the handover room", "error_type", fmt.Sprintf("%T", err))
 		} else {
@@ -673,6 +720,10 @@ func (b *Bot) sendText(room, body, txn string) (string, error) {
 
 // QueueHandover mirrors queue_handover.
 func (b *Bot) QueueHandover(room string, event *TextEvent) error {
+	return b.queueHandover(room, event, "")
+}
+
+func (b *Bot) queueHandover(room string, event *TextEvent, agreed string) error {
 	if _, ok := b.State.Handovers[room]; !ok {
 		price, available := b.ListingForRoom(room)
 		if available != Available {
@@ -686,7 +737,11 @@ func (b *Bot) QueueHandover(room string, event *TextEvent) error {
 		}
 		b.State.Handovers[room] = &Handover{
 			Txn: HandoverTxn(room), EventID: event.EventID, Price: price, Address: "pending",
-			Body: HandoverMessage(room, event.EventID, b.Rooms.Name(room), price, event.Body, b.Cfg.CurrencySymbol),
+			Body:   HandoverMessage(room, event.EventID, b.Rooms.Name(room), price, event.Body, b.Cfg.CurrencySymbol),
+			Agreed: agreed,
+		}
+		if agreed != "" {
+			b.State.Handovers[room].Body += "\nAgreed: " + agreed
 		}
 		b.persist()
 	}
@@ -696,22 +751,28 @@ func (b *Bot) QueueHandover(room string, event *TextEvent) error {
 
 // HandleEvent mirrors Bot.handle_event for live and recovery events.
 func (b *Bot) HandleEvent(room string, event *TextEvent, recovery bool) (*Outcome, error) {
-	if b.seen[event.EventID] {
+	return b.Handle(room, event, HandleOpts{Recovery: recovery})
+}
+
+// Handle is handle_event with all of its options.
+func (b *Bot) Handle(room string, event *TextEvent, o HandleOpts) (*Outcome, error) {
+	if b.seen[event.EventID] && !o.Replay && !o.DryRun {
 		return none("already seen"), nil
 	}
-	outcome, err := b.handleEvent(room, event, recovery)
+	outcome, err := b.handleEvent(room, event, o)
 	if err != nil {
 		// A failed decision is not completed; recovery may try again.
 		return outcome, err
 	}
-	if b.active(room) {
+	if !o.DryRun && b.active(room) {
 		b.Seen(event.EventID)
 		b.persist()
 	}
 	return outcome, err
 }
 
-func (b *Bot) handleEvent(room string, event *TextEvent, recovery bool) (*Outcome, error) {
+func (b *Bot) handleEvent(room string, event *TextEvent, o HandleOpts) (*Outcome, error) {
+	recovery := o.Recovery
 	if !b.Rooms.Allowed(room) || !b.Rooms.Encrypted(room) {
 		return none("room not verified or not encrypted"), nil
 	}
@@ -720,6 +781,9 @@ func (b *Bot) handleEvent(room string, event *TextEvent, recovery bool) (*Outcom
 	}
 	eventID := event.EventID
 	if b.SelfSenders[event.Sender] {
+		if o.DryRun {
+			return none("own message"), nil
+		}
 		if !b.isEcho(eventID) {
 			b.State.AddManual(room)
 			b.persist()
@@ -734,15 +798,15 @@ func (b *Bot) handleEvent(room string, event *TextEvent, recovery bool) (*Outcom
 		started = 0
 		maxAge = RecoveryMaxAgeMS + b.Cfg.ReplyAgeMS()
 	}
-	if !RecentInbound(event, started, nowMS, maxAge) {
+	if !o.Replay && !RecentInbound(event, started, nowMS, maxAge) {
 		b.Log.Info("Skipped stale Marketplace event")
 		return none("stale"), nil
 	}
-	if _, ok := b.State.Handovers[room]; ok {
+	if _, ok := b.State.Handovers[room]; ok && !o.DryRun {
 		return none("already handed over"), nil
 	}
 	manualRoom := b.State.IsManual(room)
-	if manualRoom && b.Cfg.HandoverRoomID == "" {
+	if !o.Replay && manualRoom && b.Cfg.HandoverRoomID == "" {
 		b.Log.Info("Skipped previously handled Marketplace conversation")
 		return none("seller already handles this chat"), nil
 	}
@@ -762,7 +826,11 @@ func (b *Bot) handleEvent(room string, event *TextEvent, recovery bool) (*Outcom
 	if latest, err := b.IsLatestInbound(room, eventID); err != nil || !latest {
 		return none("not the latest message"), err
 	}
-	choice, err := b.Adjudicate(room, event, "")
+	manualChoice := ""
+	if o.DryRun || o.Replay {
+		manualChoice = o.ManualChoice
+	}
+	choice, err := b.Adjudicate(room, event, manualChoice)
 	if err != nil {
 		return none("Glide failed"), err
 	}
@@ -770,6 +838,14 @@ func (b *Bot) handleEvent(room string, event *TextEvent, recovery bool) (*Outcom
 		return none("Glide chose no reply, low confidence, or reply already given"), nil
 	}
 	if choice.Key == "handover" {
+		if o.DryRun {
+			preview := &Outcome{Action: "would_notify"}
+			price, _ := b.ListingForRoom(room)
+			if address, err := PickupAddressMessage(b.Cfg, price); err == nil && address != "" && !b.State.IsManual(room) {
+				preview.PickupAddress = address
+			}
+			return preview, nil
+		}
 		if b.Cfg.SendEnabled && b.Cfg.HandoverRoomID != "" {
 			before := b.State.Handovers[room]
 			if err := b.QueueHandover(room, event); err != nil {
@@ -778,12 +854,18 @@ func (b *Bot) handleEvent(room string, event *TextEvent, recovery bool) (*Outcom
 			if before == nil && b.State.Handovers[room] == nil {
 				return none("handover dropped: no longer latest or listing inactive"), nil
 			}
-			return &Outcome{Action: "handover"}, nil
+			return &Outcome{Action: "handover", FloorFrom: choice.FloorFrom}, nil
 		}
 		return none("handover chosen but sending disabled"), nil
 	}
-	if manualRoom {
+	if manualRoom && !o.Replay {
 		return none("seller already handles this chat"), nil
+	}
+	if o.DryRun {
+		if !b.active(room) {
+			return none("listing inactive"), nil
+		}
+		return &Outcome{Action: "would_reply", Key: choice.Key, Body: choice.Body, FloorFrom: choice.FloorFrom}, nil
 	}
 	if !b.Cfg.SendEnabled {
 		b.Log.Info("Dry run: Glide selected a reply (no send)")
@@ -797,10 +879,10 @@ func (b *Bot) handleEvent(room string, event *TextEvent, recovery bool) (*Outcom
 	} else if err := b.Rooms.Refresh(b.TL, b.Cfg.MarketplaceSpaceID, b.Log); err != nil {
 		return none("room refresh failed"), err
 	}
-	if !b.Rooms.Allowed(room) || b.State.IsManual(room) || !b.Rooms.Encrypted(room) {
+	if !b.Rooms.Allowed(room) || (!o.Replay && b.State.IsManual(room)) || !b.Rooms.Encrypted(room) {
 		return none("room no longer eligible"), nil
 	}
-	if !RecentInbound(event, started, b.nowMS(), maxAge) {
+	if !o.Replay && !RecentInbound(event, started, b.nowMS(), maxAge) {
 		b.Log.Info("Skipped Marketplace event: expired before send")
 		return none("expired before send"), nil
 	}
@@ -830,6 +912,17 @@ func (b *Bot) handleEvent(room string, event *TextEvent, recovery bool) (*Outcom
 	b.State.LastReplyMS[room] = b.nowMS()
 	b.State.RepliesSent[room] = append(b.State.RepliesSent[room], choice.Key)
 	b.persist()
-	b.Log.Info("Sent one encrypted Marketplace reply (Glide adjudicated)")
-	return &Outcome{Action: "reply", Key: choice.Key, Body: choice.Body, EventID: sent}, nil
+	if manualChoice != "" {
+		b.Log.Info("Sent one encrypted Marketplace reply (operator selected)")
+	} else {
+		b.Log.Info("Sent one encrypted Marketplace reply (Glide adjudicated)")
+	}
+	out := &Outcome{Action: "reply", Key: choice.Key, Body: choice.Body, EventID: sent, FloorFrom: choice.FloorFrom}
+	if choice.ThenHandover {
+		if err := b.queueHandover(room, event, choice.Agreed); err != nil {
+			out.Reason = "offer accepted; handover delivery failed"
+			return out, err
+		}
+	}
+	return out, nil
 }

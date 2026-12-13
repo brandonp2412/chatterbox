@@ -342,6 +342,11 @@ type Comparison struct {
 
 // SameDecision says whether the shadow decided what Python did.
 func SameDecision(shadow, python *Outcome) bool {
+	if shadow.FloorFrom != "" {
+		// A floor price changed Glide's pick on purpose; Python has no floors,
+		// so it matches when Python made Glide's pick or stayed quiet.
+		return python.Action == "none" || (python.Action == "reply" && python.Key == shadow.FloorFrom)
+	}
 	if shadow.Action != python.Action {
 		return false
 	}

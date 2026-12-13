@@ -1,0 +1,35 @@
+# Chatterbox, Go version: replaces chatterbox.service (Python).
+# It answers Marketplace buyers as the bot device CHATTERBOXNOX2. It must never
+# run beside the Python service, so it conflicts with both older units, and the
+# binary itself refuses to start while chatterbox.service is active.
+[Unit]
+Description=Chatterbox Marketplace replies (Go)
+After=network-online.target matrix-synapse.service
+Wants=network-online.target
+Conflicts=chatterbox.service chatterbox-shadow.service
+
+[Service]
+Type=simple
+User=brandon
+Group=brandon
+# Same directory as the Python service, so a relative MATRIX_STORE_PATH
+# resolves to the same nio store for the one-time key import.
+WorkingDirectory=/home/brandon/chatterbox
+ExecStart=/home/brandon/chatterbox-go/chatterbox --serve
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+InaccessiblePaths=-/home/brandon/.ssh
+InaccessiblePaths=-/home/brandon/.gnupg
+InaccessiblePaths=-/home/brandon/.claude
+InaccessiblePaths=-/home/brandon/.codex
+InaccessiblePaths=-/home/brandon/.config/BraveSoftware
+LoadCredentialEncrypted=marketplace-matrix.env:/etc/credstore.encrypted/marketplace-matrix.env
+LoadCredentialEncrypted=marketplace-recovery-key:/etc/credstore.encrypted/marketplace-recovery-key
+LoadCredentialEncrypted=marketplace-runtime.env:/etc/credstore.encrypted/marketplace-runtime.env
+
+[Install]
+WantedBy=multi-user.target

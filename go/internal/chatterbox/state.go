@@ -16,6 +16,8 @@ type Handover struct {
 	Address             string `json:"address,omitempty"`
 	Body                string `json:"body"`
 	NotificationEventID string `json:"notification_event_id,omitempty"`
+	// Agreed is the offer the bot accepted (Go only), like "$40".
+	Agreed string `json:"agreed,omitempty"`
 }
 
 // Alert is one unanswered-chat alert (Python state "unanswered_alerts").

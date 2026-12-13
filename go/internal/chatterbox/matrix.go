@@ -75,6 +75,9 @@ type MatrixAPI struct {
 	Homeserver string
 	Token      string
 	ReadOnly   bool
+	// NoticeRoom, with ReadOnly, is the one room a read-only client may post
+	// notices to (the floor price control room). The shadow's client has none.
+	NoticeRoom string
 	Client     *http.Client
 }
 
@@ -87,7 +90,11 @@ var ErrReadOnly = errors.New("refusing a Matrix write in shadow mode")
 
 func (a *MatrixAPI) Request(method, path string, content any, out any) error {
 	if a.ReadOnly && method != http.MethodGet {
-		return ErrReadOnly
+		notice := a.NoticeRoom != "" && method == http.MethodPut &&
+			strings.HasPrefix(path, RoomPath(a.NoticeRoom, "send/m.room.message/"))
+		if m, ok := content.(map[string]any); !notice || !ok || m["msgtype"] != "m.notice" {
+			return ErrReadOnly
+		}
 	}
 	var body io.Reader
 	if content != nil {

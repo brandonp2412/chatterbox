@@ -23,6 +23,8 @@ type Shadow struct {
 	PythonUnit   string
 	Log          *slog.Logger
 	PollEvery    time.Duration
+	// Floors are the seller's secret lowest prices; nil means none.
+	Floors *FloorStore
 
 	rooms        *Rooms
 	realTL       *ShadowTimeline
@@ -57,7 +59,7 @@ func (s *Shadow) comparisonsPath() string { return filepath.Join(s.Dir, "compari
 
 // Run blocks forever.
 func (s *Shadow) Run() error {
-	if !s.API.ReadOnly {
+	if !s.API.ReadOnly || s.API.NoticeRoom != "" {
 		return fmt.Errorf("shadow mode needs a read-only Matrix client")
 	}
 	if s.PollEvery == 0 {
@@ -234,6 +236,7 @@ func (s *Shadow) process(room string, raw RawEvent) {
 		TL: tl, Actor: actor, Decider: s.Decider, Rooms: s.rooms, ListingsPath: s.ListingsPath,
 		Log: log, StartedMS: PythonStartedMS(s.PythonUnit), Now: vnow,
 		ExtraEchoes: s.Watcher.Echoes,
+		Floors:      s.Floors.Get,
 		VerifyLiveRoom: func(r string) bool {
 			ok, err := s.rooms.Verify(s.realTL, s.Cfg.MarketplaceSpaceID, r)
 			return err == nil && ok
@@ -275,7 +278,11 @@ func (s *Shadow) process(room string, raw RawEvent) {
 	for !s.Watcher.Final(room, event.EventID) && time.Now().Before(deadline) {
 		time.Sleep(2 * time.Second)
 	}
-	s.compare(room, raw, event, outcome, actor.Actions, time.Now(), "")
+	note := ""
+	if outcome.FloorFrom != "" {
+		note = "floor price changed Glide's " + outcome.FloorFrom
+	}
+	s.compare(room, raw, event, outcome, actor.Actions, time.Now(), note)
 	_ = base
 }
 
