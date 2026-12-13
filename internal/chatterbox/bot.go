@@ -42,9 +42,13 @@ func NewRooms() *Rooms {
 	return &Rooms{allowed: map[string]bool{}, names: map[string]string{}, encrypted: map[string]bool{}}
 }
 
-func (r *Rooms) Allowed(room string) bool  { r.mu.Lock(); defer r.mu.Unlock(); return r.allowed[room] }
-func (r *Rooms) Encrypted(room string) bool { r.mu.Lock(); defer r.mu.Unlock(); return r.encrypted[room] }
-func (r *Rooms) Name(room string) string    { r.mu.Lock(); defer r.mu.Unlock(); return r.names[room] }
+func (r *Rooms) Allowed(room string) bool { r.mu.Lock(); defer r.mu.Unlock(); return r.allowed[room] }
+func (r *Rooms) Encrypted(room string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.encrypted[room]
+}
+func (r *Rooms) Name(room string) string { r.mu.Lock(); defer r.mu.Unlock(); return r.names[room] }
 
 func (r *Rooms) List() []string {
 	r.mu.Lock()
@@ -200,10 +204,6 @@ type Bot struct {
 	Sleep      func(time.Duration)
 	// VerifyLiveRoom re-checks space membership before a send; nil means refresh all rooms.
 	VerifyLiveRoom func(room string) bool
-	// BeforeGlide runs right before inference (the shadow waits for Python here).
-	BeforeGlide func(room string, event *TextEvent)
-	// Extra echoes to treat as the bot's own (shadow: Python's live echoes).
-	ExtraEchoes func() map[string]bool
 	// Floors returns the seller's secret lowest price for a listing title.
 	Floors func(title string) (int, bool)
 
@@ -247,13 +247,8 @@ func (b *Bot) persist() {
 }
 
 func (b *Bot) isEcho(id string) bool {
-	if _, ok := b.State.BotEchoes[id]; ok {
-		return true
-	}
-	if b.ExtraEchoes != nil && b.ExtraEchoes()[id] {
-		return true
-	}
-	return false
+	_, ok := b.State.BotEchoes[id]
+	return ok
 }
 
 // ListingForRoom mirrors listing_for_room.
@@ -464,9 +459,6 @@ func (b *Bot) Adjudicate(room string, event *TextEvent, manualChoice string) (*C
 			choice = &Choice{Key: manualChoice, Body: text}
 		}
 	} else {
-		if b.BeforeGlide != nil {
-			b.BeforeGlide(room, event)
-		}
 		timeout := time.Duration(b.Cfg.GlideTimeoutSeconds * float64(time.Second))
 		result, err := b.Decider.Decide(payload, timeout)
 		if err != nil {

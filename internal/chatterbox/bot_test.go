@@ -273,46 +273,7 @@ func TestUnansweredAlert(t *testing.T) {
 	}
 }
 
-func TestPythonWatcherBeforeAndOutcome(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "state.json")
-	w := &PythonWatcher{Path: path, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	write := func(s *State) {
-		if err := WriteAtomic(path, s); err != nil {
-			t.Fatal(err)
-		}
-		if err := w.Poll(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s := NewState()
-	s.RepliesSent[tRoom] = []string{"greeting"}
-	write(s)
-	s2 := s.Clone()
-	s2.Attempts[AttemptID(tRoom, "$q")] = "started"
-	write(s2)
-	s3 := s2.Clone()
-	s3.Attempts[AttemptID(tRoom, "$q")] = "sent"
-	s3.RepliesSent[tRoom] = append(s3.RepliesSent[tRoom], "availability")
-	s3.Seen = append(s3.Seen, "$q")
-	write(s3)
-	before := w.Before(tRoom, "$q")
-	if len(before.Attempts) != 0 || len(before.RepliesSent[tRoom]) != 1 || len(before.Seen) != 0 {
-		t.Fatalf("before %+v", before)
-	}
-	if !w.Done(tRoom, "$q") || !w.Final(tRoom, "$q") {
-		t.Fatal("python finished")
-	}
-	got := PythonOutcome(before, w.Current(), tRoom, "$q")
-	if got.Action != "reply" || got.Key != "availability" {
-		t.Fatalf("outcome %+v", got)
-	}
-	if !SameDecision(&Outcome{Action: "reply", Key: "availability"}, got) || SameDecision(&Outcome{Action: "none"}, got) {
-		t.Fatal("comparison")
-	}
-}
-
-func TestShadowAPIRefusesWrites(t *testing.T) {
+func TestReadOnlyAPIRefusesWrites(t *testing.T) {
 	api := NewMatrixAPI("http://127.0.0.1:1", "t", true)
 	if err := api.Request("PUT", "rooms/x/send/m.room.message/t", map[string]any{}, nil); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("got %v", err)

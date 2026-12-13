@@ -11,22 +11,22 @@ import (
 )
 
 const (
-	MarketplaceName                = "Marketplace"
-	ListingMaxAgeSeconds           = 2700
-	MaxMessageAgeMS                = 120_000
-	RecoveryMaxAgeMS               = 24 * 60 * 60 * 1000
-	RecoveryIntervalSeconds        = 60
-	DefaultUnansweredAlertSeconds  = 180
-	UnansweredAlertText            = "Chatterbox didn't reply to this new chat. Over to you."
-	DefaultGlideTimeoutSeconds     = 1800
-	MaxGlideTimeoutSeconds         = 3600
-	ReplyGraceSeconds              = 180
-	ManualRequestMaxAgeSeconds     = 3600
-	MaxSeen                        = 4096
-	QuickResponsePrompt            = "Send a quick response"
-	DefaultPickupAddressMessage    = "Great! The pickup address is {address}."
-	BuyerReadyKey                  = "chatterbox_buyer_ready"
-	BuyerReadyRule                 = "chatterbox.buyer_ready"
+	MarketplaceName               = "Marketplace"
+	ListingMaxAgeSeconds          = 2700
+	MaxMessageAgeMS               = 120_000
+	RecoveryMaxAgeMS              = 24 * 60 * 60 * 1000
+	RecoveryIntervalSeconds       = 60
+	DefaultUnansweredAlertSeconds = 180
+	UnansweredAlertText           = "Chatterbox didn't reply to this new chat. Over to you."
+	DefaultGlideTimeoutSeconds    = 1800
+	MaxGlideTimeoutSeconds        = 3600
+	ReplyGraceSeconds             = 180
+	ManualRequestMaxAgeSeconds    = 3600
+	MaxSeen                       = 4096
+	QuickResponsePrompt           = "Send a quick response"
+	DefaultPickupAddressMessage   = "Great! The pickup address is {address}."
+	BuyerReadyKey                 = "chatterbox_buyer_ready"
+	BuyerReadyRule                = "chatterbox.buyer_ready"
 )
 
 var (

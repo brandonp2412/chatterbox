@@ -14,6 +14,6 @@ The native bridge binary is installed at `/usr/local/bin/mautrix-facebook-listin
 
 The systemd override `/etc/systemd/system/mautrix-meta.service.d/zz-chatterbox-listings.conf` selects the native binary and configures the refresh output at `/var/lib/chatterbox-listings/listings.json`. The directory is owned by the bridge service account with the Chatterbox service user's group, mode 2750; snapshots use mode 0640. The configured Matrix seller ID selects exactly one existing bridge login. All refreshes occur within the bridge process, starting after 10 seconds and repeating every 10 minutes (one minute on failure).
 
-To roll back the bridge, remove only the Chatterbox-specific override, reload systemd and restart mautrix-meta.service. Chatterbox will suppress replies if its snapshot expires. Deploy the Chatterbox handler using the normal deploy-marketplace-replies.sh script after the native snapshot is readable.
+To roll back the bridge, remove only the Chatterbox-specific override, reload systemd and restart mautrix-meta.service. Chatterbox will suppress replies if its snapshot expires. Start Chatterbox only after the native snapshot is readable.
 
 The snapshot loop runs inside the bridge process. Confirm that the snapshot is fresh and readable by Chatterbox before enabling replies.

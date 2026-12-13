@@ -1,62 +1,73 @@
 # Chatterbox
 
-Automatically reply to facebook marketplace listings.
-Chatterbox handles the rigamarole of "is this available?" followed
-by many questions that are already answered by your listing
-description. Configured by default to stay on-point and hold
-the line with your specified pricing.
+Chatterbox answers Facebook Marketplace buyers over Matrix (through the
+mautrix-meta bridge), then hands a ready buyer over to the seller with the
+pickup address.
 
-## Prerequisites
+    chatterbox --serve
+    chatterbox --manual-reply ROOM [--event-id E] [--choice KEY|handover] [--dry-run]
 
-Chatterbox doesn't talk to Facebook directly. You need these first:
+`--serve` syncs as the bot's own encrypted Matrix device, asks Glide what each
+new buyer message wants, and answers with the replies in the config. It
+recovers chats it missed while down and chats that open while it runs,
+re-sends pending handover notices, alerts the seller every minute about chats
+nobody answered, and serves the manual-reply and one-shot request files.
+`--manual-reply` asks the running service to answer one chat (or preview the
+answer with `--dry-run`).
 
-1. Matrix homeserver. Install [Synapse](https://element-hq.github.io/synapse/latest/setup/installation.html) or [Conduit](https://conduit.rs/) behind a domain with TLS (more in the [server list](https://matrix.org/ecosystem/servers/)). Make a user for yourself and sign in with a client like [Element](https://element.io/download) so you can see the rooms.
-2. mautrix-meta, which bridges Messenger and Marketplace chats into Matrix. Follow the [setup docs](https://docs.mau.fi/bridges/go/meta/index.html) ([source](https://github.com/mautrix/meta)). Generate the config, [register the appservice](https://element-hq.github.io/synapse/latest/application_services.html) with your homeserver, run it as a service, and turn on encryption for the bridge.
-3. Facebook login. DM the bridge bot (`@metabot:your.server`), send `login` and follow the [authentication docs](https://docs.mau.fi/bridges/go/meta/authentication.html). Once it works, Marketplace chats show up in a Matrix space. You'll need that space's room ID and the bridged Facebook user ID (`@facebook_<id>:your.server`) for `config.json`.
-4. Listing snapshots. Build the patched bridge from [mautrix-listings](mautrix-listings/README.md).
-5. Local Glide inference. Chatterbox loads the client from `~/.local/share/glide-decision/local_decision.py`, and the deploy script checks for `/run/user/<uid>/glide-decision/worker.sock` for the service user. Run Glide as that user (for example as a systemd user service, with [`loginctl enable-linger`](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html) so it survives logout) and make sure the socket exists before deploying.
-6. A separate Matrix account for Chatterbox, with an access token and recovery key stored as the service credentials (`matrix.env` and `recovery-key`, see `systemd/chatterbox.service`). Join it to the Marketplace space. The handover room is optional and must be invite-only.
-7. Python 3.12+ and [uv](https://docs.astral.sh/uv/). Dependencies live in `pyproject.toml` (locked in `uv.lock`) and include [matrix-nio](https://github.com/matrix-nio/matrix-nio) with E2E support. On the host, create the service virtualenv with `uv sync --no-dev` in the checkout; the deploy script expects `.venv/bin/python` there.
+## Files
 
-## Configuration
+- Config: `~/.config/marketplace-replies/config.json` (see
+  `marketplace-replies.example.json`).
+- State: `~/.local/state/marketplace-replies/state.json`.
+- Encryption store and floor prices: `~/.local/state/chatterbox-go`.
+- Credentials come from systemd (`LoadCredentialEncrypted`, see
+  `systemd/chatterbox-go.service`): `marketplace-matrix.env`,
+  `marketplace-recovery-key` and `marketplace-runtime.env`.
 
-Settings live in `~/.config/marketplace-replies/config.json` (see `marketplace-replies.example.json`). Secrets go in `matrix.env`, `recovery-key` and `runtime.env` in the same folder, or as systemd credentials when run as a service.
+On its first start the service imports the bot device's identity, room keys
+and trusted and ignored device lists from the older nio store named by
+`MATRIX_STORE_PATH`. After that it keeps its own store. It refuses to start
+while the old `chatterbox.service` is active and locks its state directory,
+so two copies never answer the same buyer.
 
-Glide only chooses between fixed replies; it never writes text. The replies are built in code and you adjust them in the config:
+## Build and test
 
-- `pickup_location`: the place named in pickup replies, for example `"Suburb, near City"`. If it's empty, the pickup, delivery and availability-plus-pickup replies are not offered.
-- `pickup_address`: the exact address. When Glide decides a buyer is ready (they accept the price, arrange a time or ask for the address after committing), Chatterbox sends this address as its closing message and only then pings you. It is never sent in chats you've replied to yourself, and a failed or uncertain send is never retried; the ping says whether it went. Leave it empty to hand over without it.
-- `pickup_address_message`: the text of that closing message. It must contain `{address}` and can use `{price}`, `{listed}` and `{pickup}`. Default `"Great! The pickup address is {address}."`.
-- `replies`: reply text, keyed by name. Defaults exist for `greeting`, `decline_offer`, `price_question`, `acknowledge`, `availability` and the pickup ones. `payment`, `hold`, `condition` and `pickup_payment` are only offered if you write them here. Templates can use `{price}`, `{listed}` and `{pickup}`.
-- `policy`: optional list of sentences describing your terms (firm price, payment, shipping, item condition). All of them are added to the Glide prompt as background, in order, together with the pickup location. Glide uses them to decide which reply fits; none is "picked". Keep them consistent with your `replies`. The default is just "The seller's price is firm."
-- `currency_symbol`: shown in handover alerts. Default `$`.
+Pure Go, no cgo:
 
-## Setup and deployment
+    CGO_ENABLED=0 go build -tags goolm -o chatterbox ./cmd/chatterbox
+    CGO_ENABLED=0 go test -tags goolm ./...
 
-- Keep seller settings in `~/.config/marketplace-replies/config.json` with mode `0600`.
-- Set `CHATTERBOX_DEPLOY_HOST` to the SSH host alias, then run `./deploy-marketplace-replies.sh`. The script tests and installs the handler, restarts the service, and checks readiness.
-- Set `CHATTERBOX_SERVICE_USER` to the service account if it differs from `chatterbox`; configure the unit to run as that account.
-- The existing bridge extension refreshes listings. See [mautrix-listings](mautrix-listings/README.md). Replies are disabled if the listing snapshot is missing, ambiguous, or stale.
-- Check service logs with `journalctl -u chatterbox.service` on the host.
+`internal/chatterbox/testdata/golden.json` holds outputs of the original
+Python service's functions, so the Go code keeps matching them.
 
-## Replies
+## Secret floor prices
 
-Chatterbox replies only in verified, encrypted Marketplace rooms with a fresh listing match. It uses local Glide inference and suppresses replies when checks fail. It avoids unsupported prices and commitments; only list items that are in good condition and work.
+Each listing can have a secret lowest price. When Glide picks
+`decline_offer` for a listing with a floor below its asking price:
 
-To preview a manual reply without sending:
+- below the floor (or "best price?"), it counters once at the floor
+  ("The lowest I can do is $60."), then answers every later low offer with
+  "Sorry, $60 is as low as I can go." The seller is never pinged for these;
+- at or above the floor it takes the highest amount the buyer named
+  ("Yes, $65 works for me!"), even above the asking price, then hands the
+  chat over with the pickup address and a ping saying the agreed amount.
+  That ping, on a closed deal, is the only one floors cause;
+- an offer at or above the floor tied to delivery, a swap or extra items gets
+  the amount without the condition ("$65 works for me, but it's pickup only");
+- a number that is not a clear amount gets "Sorry, what price were you thinking?".
 
-```sh
-chatterbox --manual-reply '!room:server' --dry-run
-```
+Without a floor the "sticking with $X" reply is unchanged, and the Glide
+request is the same either way.
 
-To send a reviewed manual reply, omit `--dry-run`. To target a specific event, add `--event-id '$event'`. Manual replies still enforce membership, listing, latest-message, policy, and deduplication checks. Never retry an uncertain send or bulk replay history.
+Floors live in `~/.local/state/chatterbox-go/floors.json` and are set from a
+Matrix room named in `~/.config/chatterbox-go/config.json`:
 
-## Tests
+    {"control_room_id": "!room:server"}
 
-```sh
-uv sync
-uv run ruff format --check .
-uv run ruff check .
-uv run ty check
-uv run python -m unittest discover -s tests
-```
+The room must be unencrypted. Only the bot's own user may send commands:
+`floors`, `floor <listing words> <amount>`, `floor <listing words> off`,
+`help`. The bot answers with `m.notice`, and that client may post only there.
+
+`mautrix-listings/` holds the bridge extension that writes the seller's
+listings snapshot Chatterbox reads.

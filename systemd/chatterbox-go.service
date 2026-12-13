@@ -6,7 +6,7 @@
 Description=Chatterbox Marketplace replies (Go)
 After=network-online.target matrix-synapse.service
 Wants=network-online.target
-Conflicts=chatterbox.service chatterbox-shadow.service
+Conflicts=chatterbox.service
 
 [Service]
 Type=simple

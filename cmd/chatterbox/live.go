@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/brandonp2412/chatterbox/go/internal/chatterbox"
+	"github.com/brandonp2412/chatterbox/internal/chatterbox"
 )
 
 // pythonUnit is the old service. It must never run beside the Go service:
@@ -31,22 +31,6 @@ func lockDir(dir string) error {
 		return errors.New("another Go Chatterbox is already running")
 	}
 	return nil // f stays open, so the lock stays held
-}
-
-// seedFloors copies the shadow's floor prices the first time the live
-// service starts, so prices set during the shadow run carry over.
-func seedFloors(path, shadowPath string) error {
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	raw, err := os.ReadFile(shadowPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, raw, 0o600)
 }
 
 func runLive(log *slog.Logger) error {

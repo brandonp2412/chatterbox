@@ -178,9 +178,9 @@ func TestControlClientCanOnlyPostNoticesToItsRoom(t *testing.T) {
 	if refused(http.MethodPut, RoomPath("!ctl:x", "send/m.room.message/1"), map[string]any{"msgtype": "m.notice"}) {
 		t.Fatal("control client could not post a notice")
 	}
-	shadow := NewMatrixAPI("http://127.0.0.1:1", "t", true)
-	if !errors.Is(shadow.Request(http.MethodPut, RoomPath("!ctl:x", "send/m.room.message/1"),
+	ro := NewMatrixAPI("http://127.0.0.1:1", "t", true)
+	if !errors.Is(ro.Request(http.MethodPut, RoomPath("!ctl:x", "send/m.room.message/1"),
 		map[string]any{"msgtype": "m.notice"}, nil), ErrReadOnly) {
-		t.Fatal("shadow client is not read-only")
+		t.Fatal("read-only client is not read-only")
 	}
 }

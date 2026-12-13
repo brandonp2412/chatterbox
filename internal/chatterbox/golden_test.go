@@ -36,8 +36,8 @@ type golden struct {
 		Text  string `json:"text"`
 	} `json:"handover"`
 	Ping []struct {
-		Price   *int  `json:"price"`
-		Address *bool `json:"address"`
+		Price   *int   `json:"price"`
+		Address *bool  `json:"address"`
 		Text    string `json:"text"`
 	} `json:"ping"`
 	Config []struct {

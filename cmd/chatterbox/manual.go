@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/brandonp2412/chatterbox/go/internal/chatterbox"
+	"github.com/brandonp2412/chatterbox/internal/chatterbox"
 )
 
 // manualReply mirrors the Python CLI: it asks the running service to reply

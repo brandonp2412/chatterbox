@@ -70,13 +70,14 @@ type HTTPError struct {
 func (e *HTTPError) Error() string { return fmt.Sprintf("matrix HTTP %d", e.Code) }
 
 // MatrixAPI is a plain client-server API client. With ReadOnly set it refuses
-// every method but GET, so the shadow can never change anything on Matrix.
+// every method but GET, so the service reads rooms with a client that cannot
+// change them.
 type MatrixAPI struct {
 	Homeserver string
 	Token      string
 	ReadOnly   bool
 	// NoticeRoom, with ReadOnly, is the one room a read-only client may post
-	// notices to (the floor price control room). The shadow's client has none.
+	// notices to (the floor price control room).
 	NoticeRoom string
 	Client     *http.Client
 }
@@ -86,7 +87,7 @@ func NewMatrixAPI(homeserver, token string, readOnly bool) *MatrixAPI {
 		Client: &http.Client{Timeout: 20 * time.Second}}
 }
 
-var ErrReadOnly = errors.New("refusing a Matrix write in shadow mode")
+var ErrReadOnly = errors.New("refusing a write on a read-only Matrix client")
 
 func (a *MatrixAPI) Request(method, path string, content any, out any) error {
 	if a.ReadOnly && method != http.MethodGet {

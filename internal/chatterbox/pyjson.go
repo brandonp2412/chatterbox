@@ -32,8 +32,8 @@ func (m *OMap) Set(key string, v any) *OMap {
 }
 
 func (m *OMap) Get(key string) (any, bool) { v, ok := m.vals[key]; return v, ok }
-func (m *OMap) Keys() []string            { return append([]string(nil), m.keys...) }
-func (m *OMap) Len() int                  { return len(m.keys) }
+func (m *OMap) Keys() []string             { return append([]string(nil), m.keys...) }
+func (m *OMap) Len() int                   { return len(m.keys) }
 
 func (m *OMap) MarshalJSON() ([]byte, error) {
 	var buf bytes.Buffer

@@ -12,9 +12,3 @@ device.db-*
 
 # Local Serena agent state
 .serena/
-
-__pycache__/
-.venv/
-
-.ruff_cache/
-.mypy_cache/

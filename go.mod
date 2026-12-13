@@ -1,4 +1,4 @@
-module github.com/brandonp2412/chatterbox/go
+module github.com/brandonp2412/chatterbox
 
 go 1.26.0
 

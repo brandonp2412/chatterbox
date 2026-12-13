@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/brandonp2412/chatterbox/go/internal/chatterbox"
+	"github.com/brandonp2412/chatterbox/internal/chatterbox"
 )
 
 func startLive(log *slog.Logger, home, creds, dir string, cfg *chatterbox.Config, env map[string]string) error {
@@ -21,9 +21,6 @@ func startLive(log *slog.Logger, home, creds, dir string, cfg *chatterbox.Config
 		return fmt.Errorf("the Matrix session file is incomplete")
 	}
 	floorsPath := filepath.Join(dir, "floors.json")
-	if err := seedFloors(floorsPath, filepath.Join(home, ".local/state/chatterbox-shadow/floors.json")); err != nil {
-		return err
-	}
 	floors, err := chatterbox.LoadFloors(floorsPath)
 	if err != nil {
 		return err
