@@ -135,7 +135,7 @@ func ConditionalOfferText(o Offer, body, pickup string) string {
 		}
 		return fmt.Sprintf("%s works for me, but it's pickup only.", o.Text)
 	case offerSwap.MatchString(body):
-		return fmt.Sprintf("%s works for me, but cash only, no swaps.", o.Text)
+		return fmt.Sprintf("%s works for me, but no swaps. ASB bank transfer is preferred, cash is fine too.", o.Text)
 	}
 	return fmt.Sprintf("%s works for me, for just what's in the listing.", o.Text)
 }

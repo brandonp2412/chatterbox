@@ -103,7 +103,7 @@ func TestLowOffersStayWithTheBot(t *testing.T) {
 func TestOffersAtOrAboveFloorGetTheBestPrice(t *testing.T) {
 	cases := []struct{ body, key, text string }{
 		{"65 if you can deliver", "conditional_offer", "$65 works for me, but it's pickup only, in Testville."},
-		{"swap for my 256GB plus $65?", "conditional_offer", "$65 works for me, but cash only, no swaps."},
+		{"swap for my 256GB plus $65?", "conditional_offer", "$65 works for me, but no swaps. ASB bank transfer is preferred, cash is fine too."},
 		{"65 for both?", "conditional_offer", "$65 works for me, for just what's in the listing."},
 		{"55 or 65?", "accept_offer", "Yes, $65 works for me!"},
 		{"would you take 90", "accept_offer", "Yes, $90 works for me!"},
