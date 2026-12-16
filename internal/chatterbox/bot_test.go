@@ -279,3 +279,18 @@ func TestReadOnlyAPIRefusesWrites(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestReplyDelayIsRandomWithinBounds(t *testing.T) {
+	b := &Bot{Cfg: &Config{ReplyDelaySeconds: 3, ReplyDelayJitter: 25}}
+	seen := map[time.Duration]bool{}
+	for range 100 {
+		d := b.replyDelay()
+		if d < 3*time.Second || d >= 28*time.Second {
+			t.Fatalf("delay %v out of bounds", d)
+		}
+		seen[d] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("delay is not random")
+	}
+}

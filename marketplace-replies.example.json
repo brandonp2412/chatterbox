@@ -7,6 +7,7 @@
   "reply_once": true,
   "refresh_interval_seconds": 300,
   "reply_delay_seconds": 3,
+  "reply_delay_jitter_seconds": 25,
   "glide_min_confidence": 0.55,
   "glide_timeout_seconds": 1800,
   "handover_room_id": "",

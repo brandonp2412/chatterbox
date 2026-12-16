@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"sort"
 	"strings"
 	"sync"
@@ -811,7 +812,7 @@ func (b *Bot) handleEvent(room string, event *TextEvent, o HandleOpts) (*Outcome
 	if stripped := pyStrip(event.Body); stripped == "" || BridgeNotices[stripped] {
 		return none("empty or bridge notice"), nil
 	}
-	b.Sleep(time.Duration(b.Cfg.ReplyDelaySeconds * float64(time.Second)))
+	b.Sleep(b.replyDelay())
 	if !b.active(room) {
 		return none("listing inactive"), nil
 	}
@@ -917,4 +918,10 @@ func (b *Bot) handleEvent(room string, event *TextEvent, o HandleOpts) (*Outcome
 		}
 	}
 	return out, nil
+}
+
+// replyDelay is a random pause, so replies do not arrive with machine timing.
+func (b *Bot) replyDelay() time.Duration {
+	seconds := b.Cfg.ReplyDelaySeconds + rand.Float64()*b.Cfg.ReplyDelayJitter
+	return time.Duration(seconds * float64(time.Second))
 }

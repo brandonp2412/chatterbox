@@ -79,6 +79,7 @@ type Config struct {
 	UnansweredAlertSeconds float64
 	ReplyOnce              bool
 	ReplyDelaySeconds      float64
+	ReplyDelayJitter       float64 // up to this many random seconds on top
 }
 
 // ReplyAgeMS is how old a live event may be when its reply is finally sent.
@@ -263,6 +264,14 @@ func ParseConfig(raw []byte) (*Config, error) {
 			return nil, errors.New("reply_delay_seconds must be a number")
 		}
 		c.ReplyDelaySeconds = f
+	}
+	c.ReplyDelayJitter = 25
+	if v, present := m["reply_delay_jitter_seconds"]; present {
+		f, ok := pyNumber(v)
+		if !ok || f < 0 || f > 600 {
+			return nil, errors.New("reply_delay_jitter_seconds must be a number from 0 to 600")
+		}
+		c.ReplyDelayJitter = f
 	}
 	return c, nil
 }

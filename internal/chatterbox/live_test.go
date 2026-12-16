@@ -121,7 +121,7 @@ func newTestLive(t *testing.T, fake *fakeHomeserver) (*Live, *syncActor, context
 	raw, _ := json.Marshal(map[string]any{"fetched_at": time.Now().Unix() - 60,
 		"listings": map[string]any{"SSD": map[string]any{"price_nzd": 75, "available": true}}})
 	os.WriteFile(listings, raw, 0o600)
-	cfg, err := ParseConfig([]byte(`{"marketplace_space_id":"` + tSpace + `","send_enabled":true,"reply_delay_seconds":0,"self_senders":["' + tSelf + '"],
+	cfg, err := ParseConfig([]byte(`{"marketplace_space_id":"` + tSpace + `","send_enabled":true,"reply_delay_seconds":0,"reply_delay_jitter_seconds":0,"self_senders":["' + tSelf + '"],
 		"pickup_location":"Testville","pickup_address":"2/26 Example Road, Testville","handover_room_id":"!handover:x"}`))
 	if err != nil {
 		t.Fatal(err)
