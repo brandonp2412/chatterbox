@@ -3,12 +3,6 @@
 config.yaml
 vendor/
 .env
-device.db
-conn_state.json
-self_sent_ids.txt
-user_threads.txt
-replied_rules.json
-device.db-*
 
 # Local Serena agent state
 .serena/
