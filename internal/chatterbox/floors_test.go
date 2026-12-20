@@ -75,22 +75,27 @@ func TestOfferAtOrAboveFloorIsAcceptedAndHandedOver(t *testing.T) {
 
 func TestLowOffersStayWithTheBot(t *testing.T) {
 	h, _ := floorHarness(t, 60)
-	out, _ := h.bot.HandleEvent(tRoom, h.buyer("$a", "do 50", 3000), false)
-	if out.Key != "counter_offer" || out.Body != "The lowest I can do is $60." {
-		t.Fatalf("got %+v", out)
+	ago := int64(10_000)
+	say := func(id, body, key, text string) {
+		t.Helper()
+		out, _ := h.bot.HandleEvent(tRoom, h.buyer(id, body, ago), false)
+		if out.Key != key || out.Body != text {
+			t.Fatalf("%q: got %+v", body, out)
+		}
+		if strings.Contains(strings.Join(h.actor.calls, "|"), "ping:") != (key == "accept_offer") {
+			t.Fatalf("%q: ping mismatch %v", body, h.actor.calls)
+		}
+		h.tl.add(tRoom, "$sent"+id, tSelf, out.Body, h.now.UnixMilli()-ago+100)
+		h.bot.State.BotEchoes["$sent"+id] = 1
+		ago -= 1000
 	}
-	h.tl.add(tRoom, "$sent-x", tSelf, out.Body, h.now.UnixMilli()-2000)
-	h.bot.State.BotEchoes["$sent-x"] = 1
-	out, _ = h.bot.HandleEvent(tRoom, h.buyer("$b", "55?", 1000), false)
-	if out.Key != "floor_firm" || out.Body != "Sorry, $60 is as low as I can go." {
-		t.Fatalf("second low offer: %+v", out)
-	}
-	h.tl.add(tRoom, "$sent-y", tSelf, out.Body, h.now.UnixMilli()-500)
-	h.bot.State.BotEchoes["$sent-y"] = 1
-	h.bot.State.RepliesSent[tRoom] = append(h.bot.State.RepliesSent[tRoom], "floor_firm")
-	out, _ = h.bot.HandleEvent(tRoom, h.buyer("$c", "57 final", 100), false)
-	if out.Key != "floor_firm" {
-		t.Fatalf("third low offer: %+v", out)
+	say("$a", "do 50", "counter_offer", "Thanks for the offer! I could do $70.")
+	say("$b", "55?", "counter_offer", "I can come down to $65.")
+	say("$c", "55 final", "hold_offer", "I've already come down to $65, so that's the best I can do.")
+	say("$d", "what's your lowest", "hold_offer", "I've already come down to $65, so that's the best I can do.")
+	say("$e", "62?", "accept_offer", "Yes, $62 works for me!")
+	if hd := h.bot.State.Handovers[tRoom]; hd == nil || hd.Agreed != "$62" {
+		t.Fatalf("handover %+v", hd)
 	}
 	for _, body := range []string{"20 for 1. Just need 1", "50 if you can deliver", "50 or 55?"} {
 		h, _ := floorHarness(t, 60)
@@ -108,7 +113,7 @@ func TestOffersAtOrAboveFloorGetTheBestPrice(t *testing.T) {
 		{"55 or 65?", "accept_offer", "Yes, $65 works for me!"},
 		{"would you take 90", "accept_offer", "Yes, $90 works for me!"},
 		{"can do 6o", "offer_unclear", "Sorry, what price were you thinking?"},
-		{"Best price?", "counter_offer", "The lowest I can do is $60."},
+		{"Best price?", "offer_invite", "I'm open to reasonable offers. What were you thinking?"},
 	}
 	for _, c := range cases {
 		h, _ := floorHarness(t, 60)

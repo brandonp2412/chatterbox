@@ -83,10 +83,16 @@ type fakeDecider struct {
 	reply, handover string
 	err             error
 	calls           int
+	latest          string
 }
 
 func (d *fakeDecider) Decide(payload *OMap, timeout time.Duration) (GlideResult, error) {
 	d.calls++
+	if st, ok := payload.Get("state"); ok {
+		if l, ok := st.(*OMap).Get("latest_buyer_message"); ok {
+			d.latest, _ = l.(string)
+		}
+	}
 	if d.err != nil {
 		return nil, d.err
 	}

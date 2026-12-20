@@ -141,57 +141,56 @@ func ConditionalOfferText(o Offer, body, pickup string) string {
 }
 
 // floorRepeatable replies may go to the same buyer more than once.
-var floorRepeatable = map[string]bool{"floor_firm": true, "conditional_offer": true, "offer_unclear": true}
+var floorRepeatable = map[string]bool{"floor_firm": true, "conditional_offer": true, "offer_unclear": true,
+	"counter_offer": true, "hold_offer": true, "offer_invite": true}
 
-// applyFloor turns Glide's "decline_offer" into the best sale it can, when
-// the listing has a floor below its asking price. Under the floor the bot
-// repeats the floor (one counter, then "as low as I can go"). At or above it
-// the bot takes the highest amount the buyer named, drops any condition like
-// delivery, and asks when the amount is unclear. Only an accepted offer is
-// handed to the seller, as a closed deal.
-func (b *Bot) applyFloor(room string, event *TextEvent, choice *Choice, price *int, history []HistoryItem) *Choice {
-	if choice == nil || choice.Key != "decline_offer" || b.Floors == nil || price == nil {
+// applyFloor haggles, for a listing with a secret floor below its asking
+// price, whenever the buyer is talking price: Glide's "decline_offer", a
+// discount request with no number (even when Glide would not reply), a lower
+// offer Glide took for a handover, or a reply to the bot's own counter. See
+// Negotiate. body is the buyer's latest messages joined.
+func (b *Bot) applyFloor(room, body string, choice *Choice, price *int) *Choice {
+	if b.Floors == nil || price == nil {
 		return choice
 	}
 	floor, ok := b.Floors(listingTitle(b.Rooms.Name(room)))
 	if !ok || floor <= 0 || floor >= *price {
 		return choice
 	}
-	low := func() *Choice {
-		counter := CounterOfferText(floor)
-		countered := false
+	prev := b.State.Negotiations[room]
+	if prev == nil {
 		for _, k := range b.State.RepliesSent[room] {
-			countered = countered || k == "counter_offer"
-		}
-		for _, m := range history {
-			countered = countered || (m.Role == "seller" && m.Text == counter)
-		}
-		if countered {
-			return &Choice{Key: "floor_firm", Body: FloorFirmText(floor), FloorFrom: choice.Key}
-		}
-		return &Choice{Key: "counter_offer", Body: counter, FloorFrom: choice.Key}
-	}
-	amounts := OfferAmounts(event.Body)
-	if len(amounts) == 0 {
-		if strings.ContainsAny(event.Body, "0123456789") {
-			// A number we could not read may be above the floor: ask rather than undercut it.
-			return &Choice{Key: "offer_unclear", Body: UnclearOfferText, FloorFrom: choice.Key}
-		}
-		return low()
-	}
-	best := amounts[0]
-	for _, a := range amounts[1:] {
-		if a.Cents > best.Cents {
-			best = a
+			if k == "counter_offer" {
+				// Countered before negotiation was tracked: that counter was the floor.
+				prev = &Negotiation{Ask: floor, Counters: 1}
+			}
 		}
 	}
-	if best.Cents < floor*100 {
-		return low()
+	key := "no_reply"
+	if choice != nil {
+		key = choice.Key
 	}
-	if ConditionalOffer(event.Body) {
-		return &Choice{Key: "conditional_offer", FloorFrom: choice.Key,
-			Body: ConditionalOfferText(best, event.Body, b.Cfg.PickupLocation)}
+	active := prev != nil && prev.Ask < *price
+	offers := plausibleOffers(body, *price)
+	below := false
+	for _, o := range offers {
+		below = below || o.Cents < *price*100
 	}
-	return &Choice{Key: "accept_offer", Body: AcceptOfferText(best), FloorFrom: choice.Key,
-		ThenHandover: b.Cfg.HandoverRoomID != "", Agreed: best.Text}
+	quiet := key == "no_reply" || key == "acknowledge"
+	haggle := key == "decline_offer" ||
+		(discountAsk.MatchString(body) && (quiet || key == "price_question")) ||
+		(below && (quiet || key == "handover")) ||
+		(active && (quiet || key == "handover") && (len(offers) > 0 || acceptWords.MatchString(body)))
+	if active && key == "handover" && len(offers) == 0 {
+		// Arranging pickup after the bot's counter agrees to it.
+		next := *prev
+		return &Choice{Key: "accept_offer", Body: AcceptCounterText(prev.Ask), FloorFrom: key,
+			ThenHandover: b.Cfg.HandoverRoomID != "", Agreed: fmt.Sprintf("$%d", prev.Ask), Neg: &next}
+	}
+	if !haggle {
+		return choice
+	}
+	out := Negotiate(*price, floor, prev, body, b.Cfg.PickupLocation, b.Cfg.HandoverRoomID != "")
+	out.FloorFrom = key
+	return out
 }

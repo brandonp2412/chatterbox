@@ -43,22 +43,41 @@ Python service's functions, so the Go code keeps matching them.
 
 ## Secret floor prices
 
-Each listing can have a secret lowest price. When Glide picks
-`decline_offer` for a listing with a floor below its asking price:
+Each listing can have a secret lowest price. For a listing with a floor below
+its asking price, Chatterbox haggles whenever the buyer talks price (Glide's
+`decline_offer`, a discount request with no number even when Glide would stay
+quiet, a lower offer, or a reply to its own counter):
 
-- below the floor (or "best price?"), it counters once at the floor
-  ("The lowest I can do is $60."), then answers every later low offer with
-  "Sorry, $60 is as low as I can go." The seller is never pinged for these;
-- at or above the floor it takes the highest amount the buyer named
-  ("Yes, $65 works for me!"), even above the asking price, then hands the
-  chat over with the pickup address and a ping saying the agreed amount.
-  That ping, on a closed deal, is the only one floors cause;
-- an offer at or above the floor tied to delivery, a swap or extra items gets
-  the amount without the condition ("$65 works for me, but it's pickup only");
+- no number ("lowest?", "any discount?"): it never bids against itself. It
+  asks for an offer ("I'm open to reasonable offers. What were you
+  thinking?"), or, once it has countered, holds its last price;
+- an offer below its standing price: it counters, starting from the listed
+  price. Offers at or above the floor split the difference; lower ones get a
+  smaller step, and lowballs a smaller one still. Counters are rounded ($5 under
+  $200, $10 under $1000, else $25) and never go under the floor, which a buyer
+  only sees when the bot has come all the way down to it;
+- the same or a lower offer again: it holds ("I've already come down to $530,
+  so that's the best I can do."); if the buyer holds again at or above the
+  floor, it takes it rather than lose the sale;
+- an offer at or above its standing price, within one rounding step of its
+  counter, or at or above the floor after three counters: it takes the
+  highest amount named ("Yes, $500 works for me!");
+- "ok"/"deal", or arranging pickup, after a counter: it takes the counter
+  ("Great, $530 it is!");
+- an accepted deal hands the chat over with the pickup address and a ping
+  saying the agreed amount. That ping, on a closed deal, is the only one
+  floors cause;
+- an accepted offer tied to delivery, a swap or extra items gets the amount
+  without the condition ("$65 works for me, but it's pickup only");
 - a number that is not a clear amount gets "Sorry, what price were you thinking?".
 
-Without a floor the "sticking with $X" reply is unchanged, and the Glide
-request is the same either way.
+Where haggling stands in each chat is kept under `negotiations` in the state
+file, saved only once a reply is sent. Without a floor the "sticking with $X"
+reply is unchanged.
+
+A buyer's unanswered messages from the last ten minutes are read together as
+one message, so "What's your last price?" followed by "?" is still a price
+question.
 
 Floors live in `~/.local/state/chatterbox-go/floors.json` and are set from a
 Matrix room named in `~/.config/chatterbox-go/config.json`:

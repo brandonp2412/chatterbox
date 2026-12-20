@@ -236,6 +236,10 @@ func (b *Bot) Init() {
 	}
 }
 
+// BurstWindowMS is how far back unanswered buyer messages count as part of
+// the newest one.
+const BurstWindowMS = 10 * 60 * 1000
+
 func (b *Bot) nowMS() int64 { return b.Now().UnixMilli() }
 
 func (b *Bot) persist() {
@@ -412,6 +416,8 @@ type Choice struct {
 	// ThenHandover hands the chat over after the reply is sent; Agreed is the accepted amount.
 	ThenHandover bool
 	Agreed       string
+	// Neg is the negotiation state to save once this reply is sent.
+	Neg *Negotiation
 }
 
 // Adjudicate mirrors Bot.adjudicate (Glide inference, no manual choice).
@@ -424,7 +430,11 @@ func (b *Bot) Adjudicate(room string, event *TextEvent, manualChoice string) (*C
 	if err != nil {
 		return nil, nil
 	}
-	var history []HistoryItem
+	type timed struct {
+		HistoryItem
+		ts int64
+	}
+	var all []timed
 	for i := len(items) - 1; i >= 0; i-- {
 		item := items[i]
 		if item.EventID == event.EventID {
@@ -440,7 +450,26 @@ func (b *Bot) Adjudicate(room string, event *TextEvent, manualChoice string) (*C
 		if b.SelfSenders[item.Sender] {
 			role = "seller"
 		}
-		history = append(history, HistoryItem{Role: role, Text: pyPrefix(item.Body, 600)})
+		all = append(all, timed{HistoryItem{Role: role, Text: pyPrefix(item.Body, 600)}, item.OriginServerTS})
+	}
+	// A buyer often splits one question over several quick messages ("What's
+	// your last price?" then "?"). Only the newest is handled, so read the
+	// unanswered ones just before it as part of it.
+	burst := len(all)
+	for burst > 0 && all[burst-1].Role == "buyer" && event.OriginServerTS-all[burst-1].ts <= BurstWindowMS {
+		burst--
+	}
+	latest := event.Body
+	if burst < len(all) {
+		parts := make([]string, 0, len(all)-burst+1)
+		for _, t := range all[burst:] {
+			parts = append(parts, t.Text)
+		}
+		latest = strings.Join(append(parts, event.Body), "\n")
+	}
+	history := make([]HistoryItem, 0, burst)
+	for _, t := range all[:burst] {
+		history = append(history, t.HistoryItem)
 	}
 	roomName := b.Rooms.Name(room)
 	if p2, a2 := b.ListingForRoom(room); a2 != available || !sameInt(p2, price) {
@@ -450,7 +479,7 @@ func (b *Bot) Adjudicate(room string, event *TextEvent, manualChoice string) (*C
 	if len(history) > 12 {
 		history = history[len(history)-12:]
 	}
-	payload := GlideRequest(pyPrefix(roomName, 300), history, pyPrefix(event.Body, 1200), candidates,
+	payload := GlideRequest(pyPrefix(roomName, 300), history, pyPrefix(latest, 1200), candidates,
 		available, price, b.Cfg.PickupLocation, b.Cfg.policy())
 	var choice *Choice
 	if manualChoice != "" {
@@ -475,21 +504,23 @@ func (b *Bot) Adjudicate(room string, event *TextEvent, manualChoice string) (*C
 			"reply", result["reply"].Choice, "reply_confidence", result["reply"].Confidence,
 			"handover", result["handover"].Choice, "handover_confidence", result["handover"].Confidence)
 	}
-	if choice == nil {
-		b.Log.Info("Glide adjudicated no reply or insufficient confidence")
-		return nil, nil
-	}
-	if choice.Key == "handover" {
+	if choice != nil && choice.Key == "handover" && manualChoice != "" {
 		return choice, nil
 	}
 	p3, a3 := b.ListingForRoom(room)
-	if text, ok := CandidateText(ReplyCandidates(p3, a3, b.Cfg), choice.Key); !ok || text != choice.Body {
-		b.Log.Info("Listing changed during Glide adjudication; suppressing reply")
-		return nil, nil
+	if choice != nil && choice.Key != "handover" {
+		if text, ok := CandidateText(ReplyCandidates(p3, a3, b.Cfg), choice.Key); !ok || text != choice.Body {
+			b.Log.Info("Listing changed during Glide adjudication; suppressing reply")
+			return nil, nil
+		}
 	}
-	if manualChoice == "" {
+	if manualChoice == "" && a3 == Available {
 		// An operator's explicit pick is sent as chosen.
-		choice = b.applyFloor(room, event, choice, p3, history)
+		choice = b.applyFloor(room, latest, choice, p3)
+	}
+	if choice == nil {
+		b.Log.Info("Glide adjudicated no reply or insufficient confidence")
+		return nil, nil
 	}
 	if choice.Key == "handover" {
 		return choice, nil
@@ -904,6 +935,9 @@ func (b *Bot) handleEvent(room string, event *TextEvent, o HandleOpts) (*Outcome
 	b.State.BotEchoes[sent] = nowMS
 	b.State.LastReplyMS[room] = b.nowMS()
 	b.State.RepliesSent[room] = append(b.State.RepliesSent[room], choice.Key)
+	if choice.Neg != nil {
+		b.State.Negotiations[room] = choice.Neg
+	}
 	b.persist()
 	if manualChoice != "" {
 		b.Log.Info("Sent one encrypted Marketplace reply (operator selected)")

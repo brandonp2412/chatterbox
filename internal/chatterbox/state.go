@@ -37,6 +37,8 @@ type State struct {
 	Handovers            map[string]*Handover `json:"handovers"`
 	UnansweredAlerts     map[string]*Alert    `json:"unanswered_alerts"`
 	UnansweredAlertSince int64                `json:"unanswered_alert_since"`
+	// Negotiations is haggling over listings with a secret floor (Go only).
+	Negotiations map[string]*Negotiation `json:"negotiations,omitempty"`
 }
 
 func NewState() *State {
@@ -70,6 +72,9 @@ func (s *State) fill() {
 	if s.UnansweredAlerts == nil {
 		s.UnansweredAlerts = map[string]*Alert{}
 	}
+	if s.Negotiations == nil {
+		s.Negotiations = map[string]*Negotiation{}
+	}
 }
 
 // ParseState reads Python's state.json leniently (numbers may be floats).
@@ -90,6 +95,7 @@ func ParseState(raw []byte) (*State, error) {
 	decode("replies_sent", &s.RepliesSent)
 	decode("handovers", &s.Handovers)
 	decode("unanswered_alerts", &s.UnansweredAlerts)
+	decode("negotiations", &s.Negotiations)
 	numbers := func(key string) map[string]int64 {
 		var m map[string]float64
 		decode(key, &m)
